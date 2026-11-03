@@ -202,11 +202,6 @@ export const rebootServer = async (): Promise<{ status: string; task_id: string 
   return response.data;
 };
 
-export const rollbackEnv = async (target: 'driver' | 'vllm'): Promise<{ status: string; task_id: string }> => {
-  const response = await api.post('/deployment/rollback', { target });
-  return response.data;
-};
-
 // ---- helpers -----------------------------------------------------------------
 
 export const API_ERROR_PREFIX = 'Request failed with status';

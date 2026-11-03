@@ -11,7 +11,6 @@ import {
   getPreflight,
   getVllmInfo,
   rebootServer,
-  rollbackEnv,
   updateDeployState,
   type CudaInfo,
   type DeployState,
@@ -181,11 +180,7 @@ export function useDeployment(open: boolean) {
     },
   ), [runAction, refreshVllm]);
 
-  const handleRollback = useCallback((target: 'driver' | 'vllm') => runAction(
-    () => rollbackEnv(target),
-  ), [runAction]);
-
-  const handleMirrors = useCallback(async (mirrors: { pypi?: string; hf?: string }) => {
+  const handleMirrors = useCallback(async (mirrors: { pypi?: string }) => {
     try {
       setState(await updateDeployState({ mirrors }));
       setError('');
@@ -214,7 +209,6 @@ export function useDeployment(open: boolean) {
     handleReboot,
     handleCuda,
     handleVllm,
-    handleRollback,
     handleMirrors,
   };
 }

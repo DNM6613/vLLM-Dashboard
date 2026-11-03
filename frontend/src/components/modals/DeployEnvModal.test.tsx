@@ -24,11 +24,8 @@ vi.mock('../../hooks/useDeployment', () => ({
     handleCuda: vi.fn(),
     handleVllm: vi.fn(),
     handleMirrors: vi.fn(),
-    handleRollback: vi.fn(),
   }),
 }));
-vi.mock('../deploy/PreflightCard', () => ({ PreflightCard: () => null }));
-vi.mock('../deploy/RiskPanel', () => ({ RiskPanel: () => null }));
 vi.mock('../deploy/MirrorPanel', () => ({ MirrorPanel: () => null }));
 vi.mock('../deploy/DriverTab', () => ({ DriverTab: () => null }));
 vi.mock('../deploy/CudaTab', () => ({ CudaTab: () => null }));

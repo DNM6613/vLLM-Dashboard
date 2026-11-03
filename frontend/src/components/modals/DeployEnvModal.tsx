@@ -1,14 +1,11 @@
 import { useEffect, useState } from 'react';
 import {
-  Box, History, Rocket, Server, Wrench,
+  Box, History, Rocket, Wrench,
 } from 'lucide-react';
 import { useI18n } from '../../i18n/context';
 import { Modal } from '../ui/Modal';
 import { Button } from '../ui/Button';
-import { ConfirmDialog } from '../ui/ConfirmDialog';
 import { useDeployment } from '../../hooks/useDeployment';
-import { PreflightCard } from '../deploy/PreflightCard';
-import { RiskPanel } from '../deploy/RiskPanel';
 import { MirrorPanel } from '../deploy/MirrorPanel';
 import { DriverTab } from '../deploy/DriverTab';
 import { CudaTab } from '../deploy/CudaTab';
@@ -39,7 +36,6 @@ export function DeployEnvModal({ onClose }: DeployEnvModalProps) {
   // Matches the backend default (system CUDA Toolkit = robust default; see
   // _default_state). The effect below resyncs from persisted state on load.
   const [cudaInstallSystem, setCudaInstallSystem] = useState(true);
-  const [pendingRollback, setPendingRollback] = useState<'driver' | 'vllm' | null>(null);
 
   // Keep local tab selections in sync with persisted state (initial load).
   // Local radio clicks do not write state, so this does not fight the
@@ -65,8 +61,6 @@ export function DeployEnvModal({ onClose }: DeployEnvModalProps) {
     { id: 'vllm', label: 'vLLM', locked: false },
   ];
 
-  const snapshot = dep.state?.snapshots;
-
   // Global progress banner: the newest deployment task of any kind, shown
   // while it is in flight (or freshly finished) and the current tab does
   // not surface it itself. This is what keeps an install visible after the
@@ -81,45 +75,15 @@ export function DeployEnvModal({ onClose }: DeployEnvModalProps) {
   return (
     <Modal title={t('Environment Deployment')} icon={<Rocket className="w-5 h-5" />} maxWidth="max-w-4xl" hideScrollbar backdrop={false} onClose={onClose}
       footer={
-        <>
-          {snapshot?.driver.previous_pkg && (
-            <Button size="sm" onClick={() => setPendingRollback('driver')} disabled={dep.busy}
-              title={t('Reinstall the previous driver: {pkg}', { pkg: snapshot.driver.previous_pkg })}>
-              <History className="w-3 h-3" /> {t('Roll back driver')}
-            </Button>
-          )}
-          {snapshot?.vllm.previous_version && (
-            <Button size="sm" onClick={() => setPendingRollback('vllm')} disabled={dep.busy}
-              title={t('Reinstall the previous version: {ver}', { ver: snapshot.vllm.previous_version })}>
-              <History className="w-3 h-3" /> {t('Roll back vLLM')}
-            </Button>
-          )}
-          <Button onClick={onClose}>{t('Close')}</Button>
-        </>
+        <Button onClick={onClose}>{t('Close')}</Button>
       }
     >
       <div className="space-y-4">
-        {/* Environment badge: which server every action below operates on.
-            Prevents "I thought I was on dev" production incidents. */}
-        {dep.state?.target?.host && (
-          <div className="flex items-center gap-1.5 text-xs text-text-muted border border-border rounded-lg px-3 py-2 bg-bg-hover/30">
-            <Server className="w-3.5 h-3.5 shrink-0" />
-            <span>{t('Target server')}</span>
-            <span className="font-mono text-text">
-              {dep.state.target.ssh_username ? `${dep.state.target.ssh_username}@` : ''}
-              {dep.state.target.host}
-              <span className="text-text-muted">:{dep.state.target.ssh_port}</span>
-            </span>
-          </div>
-        )}
-
         {dep.error && (
           <div className="border border-danger/40 bg-danger/10 rounded-lg p-3 text-xs text-danger">{dep.error}</div>
         )}
 
         {bannerTask && <TaskPanel task={bannerTask} />}
-
-        <PreflightCard preflight={dep.preflight} loading={dep.preflightLoading} hasLoaded={dep.hasLoaded} onRefresh={dep.loadAll} />
 
         {/* tabs */}
         <div className="flex gap-1 border-b border-border">
@@ -176,7 +140,6 @@ export function DeployEnvModal({ onClose }: DeployEnvModalProps) {
 
         <MirrorPanel
           pypi={dep.state?.mirrors.pypi ?? ''}
-          hf={dep.state?.mirrors.hf ?? ''}
           saving={dep.busy}
           onSave={dep.handleMirrors}
         />
@@ -205,28 +168,6 @@ export function DeployEnvModal({ onClose }: DeployEnvModalProps) {
             </ul>
           </section>
         ) : null}
-
-        <RiskPanel />
-
-        {pendingRollback && (
-          <ConfirmDialog
-            title={t(pendingRollback === 'driver' ? 'Confirm roll back driver?' : 'Confirm roll back vLLM?')}
-            description={t(pendingRollback === 'driver'
-              ? 'Reinstall the previous driver: {pkg}'
-              : 'Reinstall the previous version: {ver}', {
-                pkg: snapshot?.driver.previous_pkg ?? '',
-                ver: snapshot?.vllm.previous_version ?? '',
-              })}
-            confirmLabel={t('Roll back')}
-            danger
-            onConfirm={async () => {
-              const target = pendingRollback;
-              setPendingRollback(null);
-              await dep.handleRollback(target);
-            }}
-            onCancel={() => setPendingRollback(null)}
-          />
-        )}
       </div>
     </Modal>
   );

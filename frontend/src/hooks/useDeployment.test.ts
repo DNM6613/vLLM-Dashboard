@@ -16,7 +16,6 @@ vi.mock('../api/deployment', () => ({
   getPreflight: vi.fn(),
   getVllmInfo: vi.fn(),
   rebootServer: vi.fn(),
-  rollbackEnv: vi.fn(),
   updateDeployState: vi.fn(),
 }));
 
