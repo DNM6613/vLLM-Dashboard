@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import {
-  Box, History, Rocket, Wrench,
+  Box, Rocket, Wrench,
 } from 'lucide-react';
 import { useI18n } from '../../i18n/context';
 import { Modal } from '../ui/Modal';
@@ -136,31 +136,6 @@ export function DeployEnvModal({ onClose }: DeployEnvModalProps) {
             busy={dep.busy}
           />
         )}
-
-        {dep.state?.history.length ? (
-          <section className="border border-border rounded-lg p-4">
-            <div className="flex items-center gap-2 mb-2">
-              <History className="w-4 h-4 text-accent" />
-              <h4 className="text-sm font-medium">{t('Recent operations')}</h4>
-            </div>
-            <ul className="space-y-1 text-xs">
-              {[...dep.state.history].reverse().slice(0, 5).map((entry, i) => (
-                <li key={`${entry.ts}-${i}`} className="flex items-center gap-2">
-                  <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-                    entry.status === 'success' ? 'bg-success' : entry.status === 'failed' ? 'bg-danger' : 'bg-text-muted'
-                  }`} />
-                  <span className="text-text-muted shrink-0">{entry.ts}</span>
-                  <span className="truncate flex-1 min-w-0">{entry.title}</span>
-                  {/* Status as text, not just a dot — a failure must be
-                      readable without hovering (the 0.33.0 blind-spot fix). */}
-                  <span className={`shrink-0 text-[11px] ${
-                    entry.status === 'failed' ? 'text-danger' : entry.status === 'success' ? 'text-success' : 'text-text-muted'
-                  }`}>{t(entry.status)}</span>
-                </li>
-              ))}
-            </ul>
-          </section>
-        ) : null}
       </div>
     </Modal>
   );

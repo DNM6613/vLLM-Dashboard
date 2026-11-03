@@ -1322,7 +1322,9 @@ class TestInstallPrecompiledKernels(unittest.TestCase):
 
             def run_long(self, command, timeout=1800):
                 self._run_long_calls += 1
-                if self._run_long_calls == 3:  # the kernels step
+                if self._run_long_calls in (3, 4):
+                    # call 3 = direct `vllm download-kernels`, call 4 = the
+                    # gh-proxy mirror fallback — both fail here.
                     raise ds.DeploymentError("Step failed (exit code 1)")
                 return {"success": True, "exit_code": 0}
 
@@ -1346,7 +1348,60 @@ class TestInstallPrecompiledKernels(unittest.TestCase):
             pv._run_vllm(ctx, payload, "/home/uforce/.vllm", "0.31.0")
         self.assertEqual(ctx.step_indices, [0, 1, 2, 3, 4, 5])
         joined = "\n".join(ctx.logs)
+        # both attempts logged as failed before giving up
+        self.assertIn("retrying via gh-proxy mirror fallback", joined)
         self.assertIn("warning: precompiled kernel install failed", joined)
+
+    def test_kernel_fallback_success_no_warning(self):
+        # Direct install fails (github unreachable), the gh-proxy fallback
+        # succeeds: no terminal warning must be logged.
+        import types
+        from contextlib import contextmanager
+
+        from backend.service import deployment_pipelines_vllm as pv
+
+        class _FakeCtx:
+            def __init__(self):
+                self.task = types.SimpleNamespace(
+                    id="t-fb",
+                    steps=[{"name": s, "status": "pending"} for s in
+                           ["Install precompiled kernels"]])
+                self.logs = []
+                self._calls = 0
+
+            def log(self, message):
+                self.logs.append(str(message))
+
+            def run_long(self, command, timeout=1800):
+                self._calls += 1
+                if self._calls == 1:
+                    raise ds.DeploymentError("Failed to fetch: github.com")
+                # fallback command must be the mirror script
+                assert "gh-proxy.com" in command
+                return {"success": True, "exit_code": 0}
+
+            @contextmanager
+            def step(self, index):
+                yield
+
+        ctx = _FakeCtx()
+        pv._install_precompiled_kernels(ctx, "/home/uforce/.vllm")
+        joined = "\n".join(ctx.logs)
+        self.assertIn("retrying via gh-proxy mirror fallback", joined)
+        self.assertIn("gh-proxy mirror fallback", joined)
+        self.assertNotIn("warning: precompiled kernel install failed", joined)
+
+    def test_kernel_fallback_cmd_shape(self):
+        # The fallback script: queries the flashinfer.ai index for the
+        # jit-cache wheel names, downloads via gh-proxy, installs --no-deps.
+        from backend.service import deployment_pipelines_vllm as pv
+
+        cmd = pv._kernel_mirror_fallback_cmd("/home/uforce/.vllm")
+        self.assertIn("flashinfer_cubin-${FI_VER}-py3-none-any.whl", cmd)
+        self.assertIn("https://gh-proxy.com/", cmd)
+        self.assertIn("https://flashinfer.ai/whl/${CU_LABEL}/", cmd)
+        self.assertIn("--no-deps", cmd)
+        self.assertIn("flashinfer-jit-cache-sm", cmd)
 
 
 class TestCachedDeploymentRead(unittest.TestCase):

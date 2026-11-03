@@ -193,6 +193,51 @@ def _build_supervisor_script(venv_path: str, task_id: str) -> str:
     )
 
 
+_GH_PROXY = "https://gh-proxy.com/"
+# flashinfer.ai/whl index metadata is reachable, but the wheels it lists
+# live on github.com — unreachable from the GPU server (2026-11-03: the
+# kernel step failed three times on "Failed to fetch: github.com/...").
+# The gh-proxy front (already used for the source-build git clone) serves
+# the same release assets.
+
+
+def _kernel_mirror_fallback_cmd(venv_path: str) -> str:
+    """Pre-download FlashInfer kernel wheels via gh-proxy and install locally.
+
+    Mirrors what ``vllm download-kernels`` would do: flashinfer-cubin
+    (deterministic py3-none-any name) plus every flashinfer-jit-cache[-smX]
+    distribution already present in the env, each filename taken from the
+    reachable flashinfer.ai/whl index and fetched through gh-proxy. Per-SM
+    packages not installed are skipped — the env only carries the ones the
+    original install pulled.
+    """
+    script = r'''
+set -u
+PYBIN="__VENV__/bin/python"
+FI_VER=$("$PYBIN" -c "from importlib.metadata import version; print(version('flashinfer-python'))") || exit 0
+CU_LABEL=$("$PYBIN" -c "import torch; print('cu' + torch.version.cuda.replace('.', ''))") || exit 0
+PROXY="__PROXY__"
+GH="https://github.com/flashinfer-ai/flashinfer/releases/download/v${FI_VER}/"
+IDX="https://flashinfer.ai/whl/${CU_LABEL}/"
+TMPW=$(mktemp -d) || exit 0
+trap 'rm -rf "$TMPW"' EXIT
+ok=1
+W="flashinfer_cubin-${FI_VER}-py3-none-any.whl"
+wget -c -q -O "$TMPW/$W" "${PROXY}${GH}${W}" \
+  && uv pip install --python "$PYBIN" --no-deps "$TMPW/$W" || ok=0
+for DIST in flashinfer-jit-cache $(uv pip list --python "$PYBIN" 2>/dev/null | grep -oE 'flashinfer-jit-cache-sm[a-z0-9]+'); do
+  FNAME=$(curl -s --max-time 30 "${IDX}${DIST}/" \
+    | grep -o "${DIST//-/_}-${FI_VER}+${CU_LABEL}[^\"]*x86_64\.whl" \
+    | head -1 | sed 's|.*/||')
+  [ -z "$FNAME" ] && { ok=0; continue; }
+  wget -c -q -O "$TMPW/$FNAME" "${PROXY}${GH}${FNAME}" \
+    && uv pip install --python "$PYBIN" --no-deps "$TMPW/$FNAME" || ok=0
+done
+exit $ok
+'''.replace("__VENV__", venv_path).replace("__PROXY__", _GH_PROXY)
+    return "bash -c " + shlex.quote(script)
+
+
 def _install_precompiled_kernels(ctx: TaskContext, venv_path: str) -> None:
     """Pre-install vLLM's precompiled kernels (``vllm download-kernels``,
     vLLM >= 0.32.0) so the first ``vllm serve`` skips the compile round.
@@ -211,6 +256,14 @@ def _install_precompiled_kernels(ctx: TaskContext, venv_path: str) -> None:
     try:
         ctx.run_long(cmd, timeout=1800)
         ctx.log("Precompiled kernels installed (vllm download-kernels).")
+        return
+    except DeploymentError as e:
+        ctx.log(
+            f"warning: direct kernel install failed ({e}); "
+            "retrying via gh-proxy mirror fallback…")
+    try:
+        ctx.run_long(_kernel_mirror_fallback_cmd(venv_path), timeout=3600)
+        ctx.log("Precompiled kernels installed (gh-proxy mirror fallback).")
     except DeploymentError as e:
         ctx.log(
             f"warning: precompiled kernel install failed ({e}) — vLLM will "
