@@ -587,6 +587,13 @@ class TestCudaEndpoint(unittest.TestCase):
     """current_toolkit: the probe now emits a bare nvcc version or the
     NO_NVCC sentinel — the sentinel must never reach the UI."""
 
+    def setUp(self):
+        # The /cuda response is now TTL-cached in the endpoint module; a
+        # cached body from one test must never leak into the next.
+        from backend.api import deployment_common as dc
+        dc._read_cache.clear()
+        dc._read_inflight.clear()
+
     def _get_cuda(self, nvcc_stdout: str):
         from fastapi.testclient import TestClient
 
@@ -1340,6 +1347,95 @@ class TestInstallPrecompiledKernels(unittest.TestCase):
         self.assertEqual(ctx.step_indices, [0, 1, 2, 3, 4, 5])
         joined = "\n".join(ctx.logs)
         self.assertIn("warning: precompiled kernel install failed", joined)
+
+
+class TestCachedDeploymentRead(unittest.TestCase):
+    """TTL + single-flight cache for the heavy deployment read endpoints
+    (cuda/vllm) — the modal prefetches them at open and the 5s poll then
+    re-requests them; without the cache every poll re-paid ~10s of SSH."""
+
+    def setUp(self):
+        from backend.api import deployment_common as dc
+        self.dc = dc
+        dc._read_cache.clear()
+        dc._read_inflight.clear()
+
+    def test_ttl_hit_serves_cached_value_without_recompute(self):
+        calls = []
+
+        async def run():
+            async def compute():
+                calls.append(1)
+                return {"n": len(calls)}
+            first = await self.dc.cached_deployment_read("k", ttl=60, bypass=False, compute=compute)
+            second = await self.dc.cached_deployment_read("k", ttl=60, bypass=False, compute=compute)
+            return first, second
+
+        first, second = asyncio.run(run())
+        self.assertEqual((first, second), ({"n": 1}, {"n": 1}))
+        self.assertEqual(len(calls), 1)
+
+    def test_expired_entry_recomputes(self):
+        calls = []
+
+        async def run():
+            async def compute():
+                calls.append(1)
+                return {"n": len(calls)}
+            await self.dc.cached_deployment_read("k", ttl=-1, bypass=False, compute=compute)
+            return await self.dc.cached_deployment_read("k", ttl=-1, bypass=False, compute=compute)
+
+        self.assertEqual(asyncio.run(run()), {"n": 2})
+
+    def test_bypass_skips_cache_entirely(self):
+        calls = []
+
+        async def run():
+            async def compute():
+                calls.append(1)
+                return {"n": len(calls)}
+            await self.dc.cached_deployment_read("k", ttl=60, bypass=True, compute=compute)
+            # a bypassed call must not have populated the cache
+            return await self.dc.cached_deployment_read("k", ttl=60, bypass=True, compute=compute)
+
+        self.assertEqual(asyncio.run(run()), {"n": 2})
+        self.assertEqual(len(calls), 2)
+
+    def test_failure_is_not_cached(self):
+        calls = []
+
+        async def run():
+            async def bad():
+                calls.append(1)
+                raise RuntimeError("probe down")
+            with self.assertRaises(RuntimeError):
+                await self.dc.cached_deployment_read("k", ttl=60, bypass=False, compute=bad)
+            async def good():
+                calls.append(1)
+                return "ok"
+            return await self.dc.cached_deployment_read("k", ttl=60, bypass=False, compute=good)
+
+        self.assertEqual(asyncio.run(run()), "ok")
+        self.assertEqual(len(calls), 2)
+
+    def test_single_flight_shares_one_compute(self):
+        calls = []
+        gate = asyncio.Event()
+
+        async def run():
+            async def slow():
+                calls.append(1)
+                await gate.wait()
+                return {"n": len(calls)}
+            t1 = asyncio.create_task(self.dc.cached_deployment_read("k", ttl=60, bypass=False, compute=slow))
+            await asyncio.sleep(0.05)  # let t1 register as the in-flight task
+            t2 = asyncio.create_task(self.dc.cached_deployment_read("k", ttl=60, bypass=False, compute=slow))
+            gate.set()
+            return await asyncio.gather(t1, t2)
+
+        r1, r2 = asyncio.run(run())
+        self.assertEqual(r1, r2)
+        self.assertEqual(len(calls), 1)
 
 
 if __name__ == "__main__":

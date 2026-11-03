@@ -9,6 +9,8 @@ Split out of ``api/deployment.py`` (file-size gate). Route groups live in
 from __future__ import annotations
 
 import asyncio
+import threading
+import time
 from typing import Any
 
 from fastapi import HTTPException
@@ -40,6 +42,57 @@ async def _cuda_versions_dynamic(executor) -> tuple[list[str], str]:
 
 def _error_to_http(e: DeploymentError) -> HTTPException:
     return HTTPException(status_code=400, detail=str(e))
+
+
+# ---------------------------------------------------------------------------
+# Short-TTL + single-flight cache for heavy deployment read endpoints.
+#
+# The modal fires /cuda and /vllm the moment it opens (user ruling 2026-11-03:
+# "load CUDA and vLLM in the background while the driver tab is showing") and
+# the 5s poll then re-requests them continuously — but /vllm costs ~10s of
+# sequential SSH probes per uncached request, so every poll round re-payed
+# that cost and contended with the initial load on the flaky sshd. Caching
+# the full payload briefly makes tab switches instant (data is already warm
+# from the open-time fetch) and collapses poll load from 12 heavy probes/min
+# to a couple. While a task of the kind is in flight the cache is bypassed so
+# the progress card's live log tail stays real-time.
+# ---------------------------------------------------------------------------
+
+_read_cache: dict[str, tuple[float, Any]] = {}
+_read_inflight: dict[str, asyncio.Task[Any]] = {}
+_read_cache_lock = threading.Lock()
+
+
+async def cached_deployment_read(key: str, ttl: float, bypass: bool, compute):
+    """Serve ``compute()`` through a TTL cache with request de-duplication.
+
+    ``bypass`` skips both lookup and store (used while an install task runs,
+    so log tails stay live). Concurrent cold requests share one compute task
+    (single-flight); failures are never cached, and a requester cancelling
+    does not kill the shared compute (shielded await).
+    """
+    if bypass:
+        return await compute()
+    with _read_cache_lock:
+        hit = _read_cache.get(key)
+        if hit is not None and time.monotonic() - hit[0] < ttl:
+            return hit[1]
+        task = _read_inflight.get(key)
+        if task is None:
+            task = asyncio.create_task(compute())
+            _read_inflight[key] = task
+
+            def _settle(done: asyncio.Task[Any], k: str = key) -> None:
+                with _read_cache_lock:
+                    if _read_inflight.get(k) is done:
+                        del _read_inflight[k]
+                if done.cancelled() or done.exception() is not None:
+                    return
+                with _read_cache_lock:
+                    _read_cache[k] = (time.monotonic(), done.result())
+
+            task.add_done_callback(_settle)
+    return await asyncio.shield(task)
 
 
 async def _probe_in_thread(fn, timeout: int = 45):

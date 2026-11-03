@@ -31,6 +31,7 @@ from .deployment_common import (
     _error_to_http,
     _probe_in_thread,
     _require_remote,
+    cached_deployment_read,
 )
 
 logger = logging.getLogger(__name__)
@@ -210,37 +211,47 @@ async def reboot_server():
 async def get_cuda():
     _require_remote()
     executor = _dep.get_remote_executor()
-    info = await _probe_in_thread(executor.get_driver_list, 45)
-    driver_major = ds._major_driver_version(info.get("current_driver", ""))
-    state = ds.deployment_state.get()
-    result = await _probe_in_thread(
-        lambda: executor.execute(CUDA_VERSION_PROBE, 20),
-        30,
+
+    async def compute() -> dict[str, Any]:
+        info = await _probe_in_thread(executor.get_driver_list, 45)
+        driver_major = ds._major_driver_version(info.get("current_driver", ""))
+        state = ds.deployment_state.get()
+        result = await _probe_in_thread(
+            lambda: executor.execute(CUDA_VERSION_PROBE, 20),
+            30,
+        )
+        toolkit = (result.get("stdout") or "").strip()
+        if toolkit == "NO_NVCC":
+            toolkit = ""
+        selected_pkg = state["selected"].get("driver", "")
+        selected_major = ds._driver_pkg_major(selected_pkg)
+        # Live NVIDIA repo toolkit list (TTL-cached); the static list only on
+        # probe failure, flagged by versions_source so the UI can say so.
+        versions, versions_source = await _cuda_versions_dynamic(executor)
+        return {
+            "versions": versions,
+            "versions_source": versions_source,
+            "min_driver": ds.CUDA_MIN_DRIVER,
+            "selected": state["selected"].get("cuda", ""),
+            "install_system": bool(state["selected"].get("cuda_install_system", False)),
+            "driver_major": driver_major,
+            "selected_driver_major": selected_major,
+            "driver_max_cuda": ds.driver_max_cuda(driver_major),
+            "selected_driver_max_cuda": ds.driver_max_cuda(selected_major),
+            "current_toolkit": toolkit,
+            "installed_toolkit": state["snapshots"]["cuda"].get("installed_version", ""),
+            # Latest cuda-kind task (any status) + log tail — the tab renders
+            # install progress / outcome in place of a manual trip to the logs.
+            "active_task": _active_task_payload(("cuda",)),
+        }
+
+    # Short-TTL cache: the modal prefetches this tab at open and the 5s poll
+    # re-requests it continuously; an in-flight cuda install bypasses the
+    # cache so the progress card's log tail stays live.
+    return await cached_deployment_read(
+        "cuda", ttl=10, bypass=ds.task_manager.inflight_task("cuda") is not None,
+        compute=compute,
     )
-    toolkit = (result.get("stdout") or "").strip()
-    if toolkit == "NO_NVCC":
-        toolkit = ""
-    selected_pkg = state["selected"].get("driver", "")
-    selected_major = ds._driver_pkg_major(selected_pkg)
-    # Live NVIDIA repo toolkit list (TTL-cached); the static list only on
-    # probe failure, flagged by versions_source so the UI can say so.
-    versions, versions_source = await _cuda_versions_dynamic(executor)
-    return {
-        "versions": versions,
-        "versions_source": versions_source,
-        "min_driver": ds.CUDA_MIN_DRIVER,
-        "selected": state["selected"].get("cuda", ""),
-        "install_system": bool(state["selected"].get("cuda_install_system", False)),
-        "driver_major": driver_major,
-        "selected_driver_major": selected_major,
-        "driver_max_cuda": ds.driver_max_cuda(driver_major),
-        "selected_driver_max_cuda": ds.driver_max_cuda(selected_major),
-        "current_toolkit": toolkit,
-        "installed_toolkit": state["snapshots"]["cuda"].get("installed_version", ""),
-        # Latest cuda-kind task (any status) + log tail — the tab renders
-        # install progress / outcome in place of a manual trip to the logs.
-        "active_task": _active_task_payload(("cuda",)),
-    }
 
 
 @router.post("/cuda/apply")
@@ -266,33 +277,49 @@ async def apply_cuda(body: dict[str, Any]):
 async def get_vllm():
     _require_remote()
     executor = _dep.get_remote_executor()
-    env_info = await _probe_in_thread(executor.get_vllm_env, 45)
-    if not env_info.get("success"):
-        raise HTTPException(status_code=500, detail=env_info.get("error") or "vLLM env query failed")
-    state = ds.deployment_state.get()
-    # PyPI release list for the version picker (TTL-cached; [] offline —
-    # the UI keeps the manual version input). cuda_versions rides the
-    # CUDA repo probe's cache — never forces a probe of its own.
-    available = await asyncio.to_thread(
-        version_probe.get_vllm_available_versions,
-        state["mirrors"].get("pypi", ""))
-    cuda_versions = await asyncio.to_thread(version_probe.cached_cuda_versions_or_fallback)
-    return {
-        **env_info,
-        "venv_name": _dep.config_manager.get_config().venv_name,
-        "cuda_versions": cuda_versions,
-        "available_versions": available,
-        "latest_version": available[0] if available else "",
-        "selected": {
-            "version": state["selected"].get("vllm_version", ""),
-            "runtime": state["selected"].get("vllm_runtime", "builtin"),
-            "cuda": state["selected"].get("cuda", ""),
-        },
-        "snapshot": state["snapshots"]["vllm"],
-        # Latest vllm-kind task, rollbacks included (they write the same
-        # venv) — install progress / outcome rendered in place.
-        "active_task": _active_task_payload(("vllm", "rollback_vllm")),
-    }
+
+    async def compute() -> dict[str, Any]:
+        env_info = await _probe_in_thread(executor.get_vllm_env, 45)
+        if not env_info.get("success"):
+            raise HTTPException(status_code=500, detail=env_info.get("error") or "vLLM env query failed")
+        state = ds.deployment_state.get()
+        # PyPI release list for the version picker (TTL-cached; [] offline —
+        # the UI keeps the manual version input). cuda_versions rides the
+        # CUDA repo probe's cache — never forces a probe of its own.
+        available = await asyncio.to_thread(
+            version_probe.get_vllm_available_versions,
+            state["mirrors"].get("pypi", ""))
+        cuda_versions = await asyncio.to_thread(version_probe.cached_cuda_versions_or_fallback)
+        return {
+            **env_info,
+            "venv_name": _dep.config_manager.get_config().venv_name,
+            "cuda_versions": cuda_versions,
+            "available_versions": available,
+            "latest_version": available[0] if available else "",
+            "selected": {
+                "version": state["selected"].get("vllm_version", ""),
+                "runtime": state["selected"].get("vllm_runtime", "builtin"),
+                "cuda": state["selected"].get("cuda", ""),
+            },
+            "snapshot": state["snapshots"]["vllm"],
+            # Latest vllm-kind task, rollbacks included (they write the same
+            # venv) — install progress / outcome rendered in place.
+            "active_task": _active_task_payload(("vllm", "rollback_vllm")),
+        }
+
+    # Short-TTL cache keyed by the PyPI mirror (the mirror decides the
+    # available-version list): the modal prefetches this tab at open — the
+    # most expensive read (~10s of sequential SSH probes) — and the 5s poll
+    # keeps it warm, so switching here is instant. An in-flight vllm install
+    # or rollback bypasses the cache for live log tails.
+    mirror = ds.deployment_state.get()["mirrors"].get("pypi", "")
+    inflight = any(
+        ds.task_manager.inflight_task(kind) is not None
+        for kind in ("vllm", "rollback_vllm")
+    )
+    return await cached_deployment_read(
+        f"vllm:{mirror}", ttl=15, bypass=inflight, compute=compute,
+    )
 
 
 @router.post("/vllm/apply")
