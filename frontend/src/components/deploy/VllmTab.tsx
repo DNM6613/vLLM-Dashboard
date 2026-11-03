@@ -17,6 +17,11 @@ interface VllmTabProps {
 
 const FIELD_CLASS = 'w-full px-3 py-1.5 bg-bg rounded-lg border border-border text-text focus:border-accent focus:outline-none font-mono text-sm';
 
+// PyPI publishes every release since 2019 — the pinned-version picker only
+// needs the current candidates (user ruling 2026-11-03). Newest first from
+// the backend probe.
+const MAX_VISIBLE_VERSIONS = 6;
+
 export function VllmTab({
   info, cudaVersion, cudaInstallSystem, currentToolkit, pypiMirror, onApply, busy,
 }: VllmTabProps) {
@@ -43,7 +48,9 @@ export function VllmTab({
   // the backend would reject a concurrent apply anyway.
   const taskBusy = taskActive(info.active_task);
   const hasVersionList = available.length > 0;
-  const inList = version !== 'latest' && available.includes(version);
+  // Membership against the VISIBLE list: a version beyond the newest six
+  // must fall back to the custom input, not a blank select option.
+  const inList = version !== 'latest' && available.slice(0, MAX_VISIBLE_VERSIONS).includes(version);
   const selectValue = version === 'latest'
     ? (available[0] ?? '')
     : (inList ? version : '__custom');
@@ -146,7 +153,7 @@ export function VllmTab({
                 onChange={(e) => setVersion(e.target.value === '__custom' ? '' : e.target.value)}
                 className={`${FIELD_CLASS} !w-40 !font-sans`}
               >
-                {available.map((v) => <option key={v} value={v}>{v}</option>)}
+                {available.slice(0, MAX_VISIBLE_VERSIONS).map((v) => <option key={v} value={v}>{v}</option>)}
                 <option value="__custom">{t('Other…')}</option>
               </select>
               {version !== 'latest' && !inList && (

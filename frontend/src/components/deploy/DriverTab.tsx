@@ -16,6 +16,11 @@ interface DriverTabProps {
   busy: boolean;
 }
 
+// ubuntu-drivers lists every candidate it ever packaged — the newest few
+// are all anyone installs (user ruling 2026-11-03). The backend sorts
+// newest-major first.
+const MAX_VISIBLE_DRIVERS = 6;
+
 export function DriverTab({ data, picked, onPick, onApply, onReboot, busy }: DriverTabProps) {
   const { t } = useI18n();
   const [confirming, setConfirming] = useState(false);
@@ -100,7 +105,7 @@ export function DriverTab({ data, picked, onPick, onApply, onReboot, busy }: Dri
             </tr>
           </thead>
           <tbody>
-            {data.drivers.map((row) => (
+            {data.drivers.slice(0, MAX_VISIBLE_DRIVERS).map((row) => (
               <tr
                 key={row.package}
                 className={`border-t border-border cursor-pointer ${picked === row.package ? 'bg-bg-hover/60' : 'hover:bg-bg-hover/30'}`}

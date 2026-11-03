@@ -121,7 +121,6 @@ export function DeployEnvModal({ onClose }: DeployEnvModalProps) {
             pickedVersion={cudaPick}
             onPickVersion={setCudaPick}
             installSystem={cudaInstallSystem}
-            onInstallSystemChange={setCudaInstallSystem}
             onApply={dep.handleCuda}
             busy={dep.busy}
           />

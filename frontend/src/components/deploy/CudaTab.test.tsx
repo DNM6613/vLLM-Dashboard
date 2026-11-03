@@ -27,7 +27,6 @@ const renderTab = (info: CudaInfo) =>
         pickedVersion=""
         onPickVersion={vi.fn()}
         installSystem
-        onInstallSystemChange={vi.fn()}
         onApply={vi.fn().mockResolvedValue(true)}
         busy={false}
       />

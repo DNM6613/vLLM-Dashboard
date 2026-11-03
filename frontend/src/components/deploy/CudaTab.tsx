@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { ChevronDown, Info, Lock, XCircle } from 'lucide-react';
+import { Info, Lock, XCircle } from 'lucide-react';
 import type { CudaInfo } from '../../api/deployment';
 import { useI18n } from '../../i18n/context';
 import { Button } from '../ui/Button';
@@ -11,17 +11,20 @@ interface CudaTabProps {
   pickedVersion: string;
   onPickVersion: (v: string) => void;
   installSystem: boolean;
-  onInstallSystemChange: (b: boolean) => void;
   onApply: (version: string, installSystem: boolean) => Promise<boolean>;
   busy: boolean;
 }
 
+// The NVIDIA repo lists every toolkit it ever published — surfacing them
+// all was visual noise; installs realistically target the newest ones
+// (user ruling 2026-11-03). The list is newest-first from the backend.
+const MAX_VISIBLE_VERSIONS = 6;
+
 export function CudaTab({
   locked, info, pickedVersion, onPickVersion, installSystem,
-  onInstallSystemChange, onApply, busy,
+  onApply, busy,
 }: CudaTabProps) {
   const { t } = useI18n();
-  const [showAdvanced, setShowAdvanced] = useState(false);
   const [acting, setActing] = useState(false);
 
   if (locked) {
@@ -96,7 +99,7 @@ export function CudaTab({
             </tr>
           </thead>
           <tbody>
-            {info.versions.map((v) => {
+            {info.versions.slice(0, MAX_VISIBLE_VERSIONS).map((v) => {
               const req = info.min_driver[v];
               const installedBad = req != null && info.driver_major != null && info.driver_major < req;
               const selectedBad = selDiffers && req != null && selMajor != null && selMajor < req;
@@ -152,48 +155,6 @@ export function CudaTab({
         )}
       </div>
 
-      <button
-        onClick={() => setShowAdvanced((s) => !s)}
-        className="flex items-center gap-1 text-xs text-text-muted hover:text-text transition-colors"
-      >
-        <ChevronDown className={`w-3.5 h-3.5 transition-transform ${showAdvanced ? 'rotate-180' : ''}`} />
-        {t('Advanced options')}
-      </button>
-      {showAdvanced && (
-        <div className="space-y-1.5 border border-border rounded-lg p-3">
-          <label className="flex items-center gap-2 text-xs cursor-pointer">
-            <input
-              type="radio"
-              name="cuda-mode"
-              checked={installSystem}
-              onChange={() => onInstallSystemChange(true)}
-              className="accent-sky-400"
-            />
-            <span>
-              {t('Install system CUDA Toolkit (recommended — most robust)')}
-              <span className="block text-text-muted pl-4">
-                {t('apt install from the NVIDIA repo + PATH / LD_LIBRARY_PATH environment (persisted)')}
-              </span>
-            </span>
-          </label>
-          <label className="flex items-center gap-2 text-xs cursor-pointer">
-            <input
-              type="radio"
-              name="cuda-mode"
-              checked={!installSystem}
-              onChange={() => onInstallSystemChange(false)}
-              className="accent-sky-400"
-            />
-            <span>
-              {t('Skip system CUDA (may fail without nvcc)')}
-              <span className="block text-text-muted pl-4">
-                {t('No system CUDA is installed; the vLLM tab interlocks with the toolkit already on the server.')}
-              </span>
-            </span>
-          </label>
-        </div>
-      )}
-
       {installSystem && incompatible && version && (
         <div className="flex items-center gap-1.5 text-xs text-danger">
           <XCircle className="w-3.5 h-3.5 shrink-0" />
@@ -203,10 +164,7 @@ export function CudaTab({
         </div>
       )}
 
-      <div className="flex items-center justify-between pt-1">
-        <div className="text-xs text-text-muted">
-          {installSystem && version ? t('Selected: CUDA {ver}', { ver: version }) : ''}
-        </div>
+      <div className="flex justify-end pt-1">
         <Button
           variant="primary"
           onClick={handleApply}
