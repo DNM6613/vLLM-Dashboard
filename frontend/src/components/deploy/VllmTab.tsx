@@ -1,5 +1,4 @@
 import { useState } from 'react';
-import { ChevronDown } from 'lucide-react';
 import type { VllmApplyPayload, VllmInfo } from '../../api/deployment';
 import { useI18n } from '../../i18n/context';
 import { Button } from '../ui/Button';
@@ -32,9 +31,6 @@ export function VllmTab({
   const [envMode, setEnvMode] = useState<'new' | 'existing'>('new');
   const [venvName, setVenvName] = useState('');
   const [pyVersion, setPyVersion] = useState('');
-  const [autoRegister, setAutoRegister] = useState(false);
-  const [showAdvanced, setShowAdvanced] = useState(false);
-  const [sourceBuild, setSourceBuild] = useState(false);
   const [acting, setActing] = useState(false);
 
   if (!info) {
@@ -93,22 +89,25 @@ export function VllmTab({
   // the version the auto-bound index matches: the effective CUDA for 13.x
   // (the index follows it), the selection for 12.x
   const boundVer = effFamily === '13' ? effectiveCuda : cudaVersion;
-  const previewCmd = sourceBuild
-    ? `git clone --depth 1 <vllm repo> /tmp/vllm-src-vdb\nuv pip install${mirrorFlag} --python ~/${effVenv}/bin/python -e /tmp/vllm-src-vdb`
-    : cudaVersion === ''
-      ? `uv pip install${mirrorFlag} --python ~/${effVenv}/bin/python ${spec}`
-      : `uv pip install${mirrorFlag} --python ~/${effVenv}/bin/python ${spec} torch --extra-index-url https://download.pytorch.org/whl/${torchIndex}`;
+  const previewCmd = cudaVersion === ''
+    ? `uv pip install${mirrorFlag} --python ~/${effVenv}/bin/python ${spec}`
+    : `uv pip install${mirrorFlag} --python ~/${effVenv}/bin/python ${spec} torch --extra-index-url https://download.pytorch.org/whl/${torchIndex}`;
 
   const handleApply = async () => {
     setActing(true);
+    const picked = version.trim();
+    // Newest listed version == "latest" for the backend (upgrade semantics);
+    // an empty custom input falls back to latest as well.
     await onApply({
-      version: version.trim() || 'latest',
+      version: picked === '' || picked === 'latest' || picked === (info.latest_version || '')
+        ? 'latest'
+        : picked,
       runtime_mode: runtimeMode,
       env_mode: envMode,
       venv_name: effVenv,
       python_version: pyVersion,
-      source_build: sourceBuild,
-      auto_register_service: autoRegister,
+      source_build: false,
+      auto_register_service: false,
       cuda_version: cudaVersion,
     });
     setActing(false);
@@ -129,57 +128,45 @@ export function VllmTab({
         <TaskPanel task={info.active_task} title={t('vLLM task progress')} />
       )}
 
-      {/* version */}
+      {/* version + download source — one row. Picking the newest listed
+          version means "latest" to the backend (its --upgrade-package
+          semantics force the upgrade; a literal pin would be a no-op). */}
       <div className="space-y-1.5 border border-border rounded-lg p-3">
-        <label className="flex items-center gap-2 text-xs cursor-pointer">
-          <input type="radio" name="vllm-version" checked={version === 'latest'}
-            onChange={() => setVersion('latest')} className="accent-sky-400" />
-          <span>
-            {t('Latest stable (PyPI)')}
-            {info.latest_version ? ` · ${info.latest_version}` : ''}
-          </span>
-        </label>
-        <div className="flex items-center gap-2">
-          <label className="flex items-center gap-2 text-xs cursor-pointer">
-            <input type="radio" name="vllm-version" checked={version !== 'latest'}
-              onChange={() => setVersion((v) => (v === 'latest' ? (available[0] || '0.29.0') : v))}
-              className="accent-sky-400" />
-            <span>{t('Pinned version')}</span>
+        <div className="flex items-center gap-2 flex-wrap">
+          <label htmlFor="vllm-ver" className="text-xs text-text-muted shrink-0">
+            {t('Select version')}
           </label>
           {hasVersionList ? (
-            <>
-              <select
-                aria-label={t('Pinned version')}
-                value={selectValue}
-                disabled={version === 'latest'}
-                onChange={(e) => setVersion(e.target.value === '__custom' ? '' : e.target.value)}
-                className={`${FIELD_CLASS} !w-40 !font-sans`}
-              >
-                {available.slice(0, MAX_VISIBLE_VERSIONS).map((v) => <option key={v} value={v}>{v}</option>)}
-                <option value="__custom">{t('Other…')}</option>
-              </select>
-              {version !== 'latest' && !inList && (
-                <input
-                  type="text"
-                  aria-label={t('Custom version')}
-                  value={version}
-                  onChange={(e) => setVersion(e.target.value.replace(/[^0-9.]/g, ''))}
-                  placeholder="0.29.0"
-                  className={`${FIELD_CLASS} !w-40`}
-                />
-              )}
-            </>
+            <select
+              id="vllm-ver"
+              value={selectValue}
+              onChange={(e) => setVersion(e.target.value === '__custom' ? '' : e.target.value)}
+              className={`${FIELD_CLASS} !w-32 !font-sans`}
+            >
+              {available.slice(0, MAX_VISIBLE_VERSIONS).map((v) => <option key={v} value={v}>{v}</option>)}
+              <option value="__custom">{t('Other…')}</option>
+            </select>
           ) : (
             <input
+              id="vllm-ver"
               type="text"
-              aria-label={t('Pinned version')}
               value={version === 'latest' ? '' : version}
               onChange={(e) => setVersion(e.target.value.replace(/[^0-9.]/g, ''))}
               placeholder="0.29.0"
-              className={`${FIELD_CLASS} !w-40`}
-              disabled={version === 'latest'}
+              className={`${FIELD_CLASS} !w-32`}
             />
           )}
+          {hasVersionList && version !== 'latest' && !inList && (
+            <input
+              type="text"
+              aria-label={t('Custom version')}
+              value={version}
+              onChange={(e) => setVersion(e.target.value.replace(/[^0-9.]/g, ''))}
+              placeholder="0.29.0"
+              className={`${FIELD_CLASS} !w-32`}
+            />
+          )}
+          <MirrorPanel pypi={pypiMirror} saving={busy} onSave={onSaveMirror} />
         </div>
       </div>
 
@@ -210,12 +197,6 @@ export function VllmTab({
           {previewCmd}
         </pre>
       </div>
-
-      {/* Download source — lives INSIDE the vLLM tab because this is the
-          only install it affects (drivers use the Ubuntu apt source, CUDA
-          the NVIDIA repo). Placing it under the command preview makes the
-          causality visible: pick a mirror, the --index-url above updates. */}
-      <MirrorPanel pypi={pypiMirror} saving={busy} onSave={onSaveMirror} />
 
       {/* python environment */}
       <div className="space-y-2 border border-border rounded-lg p-3">
@@ -280,36 +261,11 @@ export function VllmTab({
         )}
       </div>
 
-      {/* advanced */}
-      <button
-        onClick={() => setShowAdvanced((s) => !s)}
-        className="flex items-center gap-1 text-xs text-text-muted hover:text-text transition-colors"
-      >
-        <ChevronDown className={`w-3.5 h-3.5 transition-transform ${showAdvanced ? 'rotate-180' : ''}`} />
-        {t('Advanced options')}
-      </button>
-      {showAdvanced && (
-        <div className="space-y-1.5 border border-border rounded-lg p-3">
-          <label className="flex items-center gap-2 text-xs cursor-pointer">
-            <input type="checkbox" checked={sourceBuild} onChange={(e) => setSourceBuild(e.target.checked)} className="accent-sky-400" />
-            {t('Local source build (development)')}
-            <span className="text-text-muted">{t('git clone + editable install instead of the PyPI wheel')}</span>
-          </label>
-          <label className="flex items-center gap-2 text-xs cursor-pointer">
-            <input type="checkbox" checked={autoRegister} onChange={(e) => setAutoRegister(e.target.checked)} className="accent-sky-400" />
-            {t('Register vLLM under supervisor after install (template, autostart off)')}
-          </label>
-        </div>
-      )}
-
-      <div className="flex items-center justify-between pt-1">
-        <div className="text-xs text-text-muted">
-          {info.uv_missing ? t('uv not detected on the server') : t('uv {version} detected', { version: info.uv })}
-        </div>
+      <div className="flex justify-end pt-1">
         <Button
           variant="primary"
           onClick={handleApply}
-          disabled={busy || acting || taskBusy || systemBlocked || (version !== 'latest' && !/^\d+\.\d+\.\d+$/.test(version.trim())) || (envMode === 'new' && pyVersion !== '' && !/^\d+\.\d{1,2}$/.test(pyVersion)) || (envMode === 'existing' && !venvName.trim())}
+          disabled={busy || acting || taskBusy || systemBlocked || (version !== 'latest' && version.trim() !== '' && !/^\d+\.\d+\.\d+$/.test(version.trim())) || (envMode === 'new' && pyVersion !== '' && !/^\d+\.\d{1,2}$/.test(pyVersion)) || (envMode === 'existing' && !venvName.trim())}
         >
           {taskBusy ? t('Installing…') : t('Install vLLM')}
         </Button>

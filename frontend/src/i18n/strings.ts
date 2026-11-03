@@ -316,38 +316,20 @@ export const ZH: Record<string, string> = {
     '驱动 {major} 最低支持 CUDA {floor}+，不兼容更旧的 CUDA 版本。',
   'Applying will uninstall the current driver; a reboot is required to activate the new one.':
     '应用将卸载当前驱动；需重启才能启用新驱动。',
-  'This is the currently installed driver.': '这是当前已安装的驱动。',
 
   'Locked: finish the GPU driver deployment first.': '已锁定：请先完成显卡驱动部署。',
-  'vLLM ships its own CUDA runtime and works for most models, but some models need the system CUDA Toolkit (nvcc) to compile kernels at startup:':
-    'vLLM 自带 CUDA Runtime，多数模型可直接运行；但部分模型启动时需要系统 CUDA Toolkit（nvcc）编译内核：',
-  '1. System CUDA Toolkit (recommended — most robust; covers the runtime-compiled scenarios)':
-    '1. 系统级 CUDA Toolkit（推荐 — 最稳妥，覆盖需运行时编译的场景）',
-  '2. Built-in CUDA Runtime only (lightweight; some models fail to start without nvcc)':
-    '2. 仅内置 CUDA Runtime（轻量；缺少 nvcc 时部分模型无法启动）',
-  'Currently installed system toolkit: CUDA {version}': '当前系统工具包：CUDA {version}',
   'CUDA version': 'CUDA 版本',
   'Minimum driver': '最低驱动',
   'driver ≥ {ver}': '驱动 ≥ {ver}',
   'installed driver {major} does not support': '已装驱动 {major} 不支持',
   'selected driver {major} does not support': '已选驱动 {major} 不支持',
-  'Installed driver {major} supports up to CUDA {max}': '已装驱动 {major} 最高支持 CUDA {max}',
   'Selected driver {major} supports up to CUDA {max}': '已选驱动 {major} 最高支持 CUDA {max}',
-  'Advanced options': '高级选项',
   'Current driver {major} cannot use CUDA {ver} — go back to the GPU Driver tab and upgrade the driver first.':
     '当前驱动 {major} 无法使用 CUDA {ver} — 请返回显卡驱动 Tab 先升级驱动。',
-  'Install system CUDA Toolkit (recommended — most robust)': '安装系统 CUDA Toolkit（推荐 — 最稳妥）',
-  'apt install from the NVIDIA repo + PATH / LD_LIBRARY_PATH environment (persisted)':
-    '从 NVIDIA 源 apt 安装 + PATH / LD_LIBRARY_PATH 环境（持久化）',
-  'Skip system CUDA (may fail without nvcc)': '跳过系统 CUDA（缺少 nvcc 时部分模型可能启动失败）',
-  'No system CUDA is installed; the vLLM tab interlocks with the toolkit already on the server.':
-    '不安装系统 CUDA；vLLM Tab 与服务器上已有的 CUDA Toolkit 互锁。',
-  'Selected: CUDA {ver}': '已选择：CUDA {ver}',
   'Install CUDA Toolkit': '安装 CUDA Toolkit',
   'Confirm selection': '确认选择',
   'Currently installed: vLLM {version}': '当前已安装：vLLM {version}',
-  'Latest stable (PyPI)': '最新稳定版（PyPI）',
-  'Pinned version': '指定版本',
+  'Select version': '选择版本',
   'Other…': '其他…',
   'Custom version': '自定义版本',
   'NVIDIA repo query failed — showing the built-in version list':
@@ -369,13 +351,6 @@ export const ZH: Record<string, string> = {
   'Existing virtualenv': '已有虚拟环境',
   'Venv name': '虚拟环境名',
   'Select…': '选择…',
-  'Local source build (development)': '本地源码编译（开发用）',
-  'git clone + editable install instead of the PyPI wheel':
-    'git clone + 可编辑安装，替代 PyPI 轮子包',
-  'Register vLLM under supervisor after install (template, autostart off)':
-    '安装后注册 vLLM 到 supervisor（模板方式，不自启动）',
-  'uv not detected on the server': '服务器未检测到 uv',
-  'uv {version} detected': '检测到 uv {version}',
   'Install vLLM': '安装 vLLM',
 
   'Download source': '下载源',

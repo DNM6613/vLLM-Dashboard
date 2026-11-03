@@ -1,5 +1,4 @@
 import { useState } from 'react';
-import { Globe } from 'lucide-react';
 import { useI18n } from '../../i18n/context';
 
 interface MirrorPanelProps {
@@ -14,15 +13,16 @@ const PYPI_PRESETS = [
   { value: 'https://mirrors.aliyun.com/pypi/simple/', label: 'Aliyun' },
 ];
 
+// Inline download-source selector: lives on the vLLM version row (the only
+// install it affects). Selection IS the commit — presets save immediately;
+// a custom URL saves when committed (blur or Enter) so half-typed URLs are
+// never persisted.
 export function MirrorPanel({ pypi, saving, onSave }: MirrorPanelProps) {
   const { t } = useI18n();
   const [pypiPick, setPypiPick] = useState(PYPI_PRESETS.some((p) => p.value === pypi) ? pypi : 'custom');
   const [pypiCustom, setPypiCustom] = useState(PYPI_PRESETS.some((p) => p.value === pypi) ? '' : pypi);
   const [busy, setBusy] = useState(false);
 
-  // Selection IS the commit: no separate save button. Preset picks save
-  // immediately; a custom URL saves when the input is committed (blur or
-  // Enter) so half-typed URLs are never persisted.
   const save = async (value: string) => {
     setBusy(true);
     await onSave({ pypi: value });
@@ -39,11 +39,10 @@ export function MirrorPanel({ pypi, saving, onSave }: MirrorPanelProps) {
   };
 
   return (
-    <section className="border border-border rounded-lg px-4 py-3 flex items-center gap-3 flex-wrap">
-      <span className="flex items-center gap-2 text-sm font-medium shrink-0">
-        <Globe className="w-4 h-4 text-accent" />
+    <div className="flex items-center gap-2 min-w-0">
+      <label htmlFor="mirror-pypi" className="text-xs text-text-muted shrink-0">
         {t('Download source')}
-      </span>
+      </label>
       <select
         id="mirror-pypi"
         value={pypiPick}
@@ -63,9 +62,9 @@ export function MirrorPanel({ pypi, saving, onSave }: MirrorPanelProps) {
           onKeyDown={(e) => { if (e.key === 'Enter') commitCustom(); }}
           placeholder="https://mirror.example.com/pypi/simple/"
           autoFocus
-          className="px-3 py-1.5 bg-bg rounded-lg border border-border text-text focus:border-accent focus:outline-none font-mono text-sm flex-1 min-w-[240px]"
+          className="px-3 py-1.5 bg-bg rounded-lg border border-border text-text focus:border-accent focus:outline-none font-mono text-sm flex-1 min-w-[200px]"
         />
       )}
-    </section>
+    </div>
   );
 }

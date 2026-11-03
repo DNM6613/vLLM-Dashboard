@@ -169,10 +169,7 @@ export function DriverTab({ data, picked, onPick, onApply, onReboot, busy }: Dri
         </div>
       )}
 
-      <div className="flex items-center justify-between pt-1">
-        <div className="text-xs text-text-muted">
-          {picked && isInstalledPick ? t('This is the currently installed driver.') : ''}
-        </div>
+      <div className="flex justify-end pt-1">
         <Button
           variant="primary"
           onClick={() => setConfirming(true)}

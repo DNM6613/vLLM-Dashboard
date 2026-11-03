@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Info, Lock, XCircle } from 'lucide-react';
+import { Lock, XCircle } from 'lucide-react';
 import type { CudaInfo } from '../../api/deployment';
 import { useI18n } from '../../i18n/context';
 import { Button } from '../ui/Button';
@@ -58,25 +58,6 @@ export function CudaTab({
 
   return (
     <div className="space-y-3">
-      <div className="border border-border rounded-lg p-3 bg-bg-hover/30 text-xs space-y-1">
-        <div className="flex items-center gap-1.5 text-text">
-          <Info className="w-3.5 h-3.5 shrink-0" />
-          {t('vLLM ships its own CUDA runtime and works for most models, but some models need the system CUDA Toolkit (nvcc) to compile kernels at startup:')}
-        </div>
-        <div className="pl-5 text-text-muted">
-          {t('1. System CUDA Toolkit (recommended — most robust; covers the runtime-compiled scenarios)')}
-        </div>
-        <div className="pl-5 text-text-muted">
-          {t('2. Built-in CUDA Runtime only (lightweight; some models fail to start without nvcc)')}
-        </div>
-      </div>
-
-      {info.current_toolkit && (
-        <div className="text-xs text-text-muted">
-          {t('Currently installed system toolkit: CUDA {version}', { version: info.current_toolkit })}
-        </div>
-      )}
-
       {/* In-place install progress: steps, live log tail, error + suggestion. */}
       {info.active_task && (taskActive(info.active_task) || isFreshFinished(info.active_task)) && (
         <TaskPanel task={info.active_task} title={t('CUDA task progress')} />
@@ -142,15 +123,9 @@ export function CudaTab({
             })}
           </tbody>
         </table>
-        {((info.driver_major != null && info.driver_max_cuda) ||
-          (selDiffers && info.selected_driver_max_cuda)) && (
-          <div className="border-t border-border px-3 py-1.5 text-[11px] text-text-muted space-y-0.5">
-            {info.driver_major != null && info.driver_max_cuda && (
-              <div>{t('Installed driver {major} supports up to CUDA {max}', { major: info.driver_major, max: info.driver_max_cuda })}</div>
-            )}
-            {selDiffers && info.selected_driver_max_cuda && (
-              <div>{t('Selected driver {major} supports up to CUDA {max}', { major: selMajor ?? '—', max: info.selected_driver_max_cuda })}</div>
-            )}
+        {selDiffers && info.selected_driver_max_cuda && (
+          <div className="border-t border-border px-3 py-1.5 text-[11px] text-text-muted">
+            {t('Selected driver {major} supports up to CUDA {max}', { major: selMajor ?? '—', max: info.selected_driver_max_cuda })}
           </div>
         )}
       </div>

@@ -37,32 +37,21 @@ const renderTab = (info: VllmInfo) =>
 describe('VllmTab version picker', () => {
   afterEach(cleanup);
 
-  it('lists detected PyPI versions and annotates the latest radio', () => {
+  it('lists detected PyPI versions, newest first, enabled by default', () => {
     renderTab(baseInfo);
-    // the tab also renders the Python interpreter combobox — pin by name
-    const select = screen.getByRole('combobox', { name: 'Pinned version' }) as HTMLSelectElement;
+    // the tab also renders the download-source combobox — pin by name
+    const select = screen.getByRole('combobox', { name: 'Select version' }) as HTMLSelectElement;
     expect(Array.from(select.options).map((o) => o.value)).toEqual(
       ['0.33.0', '0.32.0', '0.31.0', '__custom'],
     );
-    // before pinning the picker is disabled, showing the newest detected
-    expect(select.disabled).toBe(true);
-    expect(select.value).toBe('0.33.0');
-    expect(screen.getByText(/Latest stable \(PyPI\)/).textContent).toContain('0.33.0');
-  });
-
-  it('picking the pinned radio lands on the newest detected version', () => {
-    renderTab(baseInfo);
-    fireEvent.click(screen.getByRole('radio', { name: 'Pinned version' }));
-    const select = screen.getByRole('combobox', { name: 'Pinned version' }) as HTMLSelectElement;
     expect(select.disabled).toBe(false);
+    // the picker opens on the newest detected version
     expect(select.value).toBe('0.33.0');
-    expect(screen.queryByPlaceholderText('0.29.0')).toBeNull();
   });
 
   it('choosing Other… reveals the custom input', () => {
     renderTab(baseInfo);
-    fireEvent.click(screen.getByRole('radio', { name: 'Pinned version' }));
-    const select = screen.getByRole('combobox', { name: 'Pinned version' }) as HTMLSelectElement;
+    const select = screen.getByRole('combobox', { name: 'Select version' }) as HTMLSelectElement;
     fireEvent.change(select, { target: { value: '__custom' } });
     const input = screen.getByPlaceholderText('0.29.0') as HTMLInputElement;
     expect(input.value).toBe('');
@@ -72,10 +61,9 @@ describe('VllmTab version picker', () => {
 
   it('keeps the legacy free-text input when no versions are detected', () => {
     renderTab({ ...baseInfo, available_versions: [], latest_version: '' });
-    // the Python interpreter combobox stays; the version picker must not
-    expect(screen.queryByRole('combobox', { name: 'Pinned version' })).toBeNull();
-    fireEvent.click(screen.getByRole('radio', { name: 'Pinned version' }));
+    // the download-source combobox stays; the version picker must not
+    expect(screen.queryByRole('combobox', { name: 'Select version' })).toBeNull();
     const input = screen.getByPlaceholderText('0.29.0') as HTMLInputElement;
-    expect(input.value).toBe('0.29.0');
+    expect(input.value).toBe('');
   });
 });
