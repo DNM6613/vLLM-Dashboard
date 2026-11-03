@@ -6,7 +6,6 @@ import { useI18n } from '../../i18n/context';
 import { Modal } from '../ui/Modal';
 import { Button } from '../ui/Button';
 import { useDeployment } from '../../hooks/useDeployment';
-import { MirrorPanel } from '../deploy/MirrorPanel';
 import { DriverTab } from '../deploy/DriverTab';
 import { CudaTab } from '../deploy/CudaTab';
 import { VllmTab } from '../deploy/VllmTab';
@@ -132,16 +131,11 @@ export function DeployEnvModal({ onClose }: DeployEnvModalProps) {
             cudaInstallSystem={cudaInstallSystem}
             currentToolkit={dep.cuda?.current_toolkit ?? ''}
             pypiMirror={dep.state?.mirrors.pypi ?? ''}
+            onSaveMirror={dep.handleMirrors}
             onApply={dep.handleVllm}
             busy={dep.busy}
           />
         )}
-
-        <MirrorPanel
-          pypi={dep.state?.mirrors.pypi ?? ''}
-          saving={dep.busy}
-          onSave={dep.handleMirrors}
-        />
 
         {dep.state?.history.length ? (
           <section className="border border-border rounded-lg p-4">

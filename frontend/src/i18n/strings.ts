@@ -378,12 +378,12 @@ export const ZH: Record<string, string> = {
   'uv {version} detected': '检测到 uv {version}',
   'Install vLLM': '安装 vLLM',
 
-  'Mirror sources': '镜像源',
+  'Download source': '下载源',
   'custom': '自定义',
   'Custom': '自定义',
-  'pypi.org (official)': 'pypi.org（官方）',
-  'Tsinghua': '清华',
-  'Aliyun': '阿里云',
+  'Official': '官方源',
+  'Tsinghua': '清华源',
+  'Aliyun': '阿里云源',
 
   'queued': '排队中',
   'running': '运行中',

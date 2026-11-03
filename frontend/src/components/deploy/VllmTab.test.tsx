@@ -27,6 +27,7 @@ const renderTab = (info: VllmInfo) =>
         cudaInstallSystem
         currentToolkit=""
         pypiMirror=""
+        onSaveMirror={vi.fn().mockResolvedValue(true)}
         onApply={vi.fn().mockResolvedValue(true)}
         busy={false}
       />

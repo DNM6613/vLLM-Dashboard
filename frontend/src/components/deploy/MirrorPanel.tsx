@@ -9,7 +9,7 @@ interface MirrorPanelProps {
 }
 
 const PYPI_PRESETS = [
-  { value: '', label: 'pypi.org (official)' },
+  { value: '', label: 'Official' },
   { value: 'https://pypi.tuna.tsinghua.edu.cn/simple/', label: 'Tsinghua' },
   { value: 'https://mirrors.aliyun.com/pypi/simple/', label: 'Aliyun' },
 ];
@@ -42,7 +42,7 @@ export function MirrorPanel({ pypi, saving, onSave }: MirrorPanelProps) {
     <section className="border border-border rounded-lg px-4 py-3 flex items-center gap-3 flex-wrap">
       <span className="flex items-center gap-2 text-sm font-medium shrink-0">
         <Globe className="w-4 h-4 text-accent" />
-        {t('Mirror sources')}
+        {t('Download source')}
       </span>
       <select
         id="mirror-pypi"

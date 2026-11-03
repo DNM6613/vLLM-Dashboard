@@ -26,7 +26,6 @@ vi.mock('../../hooks/useDeployment', () => ({
     handleMirrors: vi.fn(),
   }),
 }));
-vi.mock('../deploy/MirrorPanel', () => ({ MirrorPanel: () => null }));
 vi.mock('../deploy/DriverTab', () => ({ DriverTab: () => null }));
 vi.mock('../deploy/CudaTab', () => ({ CudaTab: () => null }));
 vi.mock('../deploy/VllmTab', () => ({ VllmTab: () => null }));

@@ -3,6 +3,7 @@ import { ChevronDown } from 'lucide-react';
 import type { VllmApplyPayload, VllmInfo } from '../../api/deployment';
 import { useI18n } from '../../i18n/context';
 import { Button } from '../ui/Button';
+import { MirrorPanel } from './MirrorPanel';
 import { isFreshFinished, taskActive, TaskPanel } from './TaskPanel';
 
 interface VllmTabProps {
@@ -11,6 +12,7 @@ interface VllmTabProps {
   cudaInstallSystem: boolean;
   currentToolkit: string;
   pypiMirror: string;
+  onSaveMirror: (mirrors: { pypi?: string }) => Promise<boolean>;
   onApply: (payload: VllmApplyPayload) => Promise<boolean>;
   busy: boolean;
 }
@@ -23,7 +25,7 @@ const FIELD_CLASS = 'w-full px-3 py-1.5 bg-bg rounded-lg border border-border te
 const MAX_VISIBLE_VERSIONS = 6;
 
 export function VllmTab({
-  info, cudaVersion, cudaInstallSystem, currentToolkit, pypiMirror, onApply, busy,
+  info, cudaVersion, cudaInstallSystem, currentToolkit, pypiMirror, onSaveMirror, onApply, busy,
 }: VllmTabProps) {
   const { t } = useI18n();
   const [version, setVersion] = useState('latest');
@@ -208,6 +210,12 @@ export function VllmTab({
           {previewCmd}
         </pre>
       </div>
+
+      {/* Download source — lives INSIDE the vLLM tab because this is the
+          only install it affects (drivers use the Ubuntu apt source, CUDA
+          the NVIDIA repo). Placing it under the command preview makes the
+          causality visible: pick a mirror, the --index-url above updates. */}
+      <MirrorPanel pypi={pypiMirror} saving={busy} onSave={onSaveMirror} />
 
       {/* python environment */}
       <div className="space-y-2 border border-border rounded-lg p-3">
