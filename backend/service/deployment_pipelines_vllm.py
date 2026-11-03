@@ -133,15 +133,24 @@ def _build_vllm_install_commands(payload: dict[str, Any], venv_path: str,
         else:
             family = f"cu{cuda_version.replace('.', '')}"
         torch_index = f" --extra-index-url https://download.pytorch.org/whl/{family}"
+        # Incident 2026-11-03 (upgrade to 0.33.0 stalled at 0.32.0): uv's
+        # default first-index strategy stops at the FIRST index carrying a
+        # package — certifi exists on the cu130 index as an ancient 2022
+        # release, so PyPI's current certifi was never considered and
+        # vllm>=0.33.0 (certifi>=2026.10.19) resolved as unsatisfiable,
+        # silently keeping 0.32.0. unsafe-best-match considers every index,
+        # which is correct here: both indexes are first-party (pypi mirror
+        # + download.pytorch.org).
+        torch_strategy = " --index-strategy unsafe-best-match"
         install = (
-            UV_PATH_PREFIX + f"uv pip install {upgrade_flag} {index_args} --python {py_bin} {spec} torch{torch_index}".replace("  ", " ")
+            UV_PATH_PREFIX + f"uv pip install {upgrade_flag}{torch_strategy} {index_args} --python {py_bin} {spec} torch{torch_index}".replace("  ", " ")
         )
     else:
         # built-in runtime = explicit cu129 pin: the PyPI default torch build
         # is not named after its CUDA version, so pin the cu129 index to keep
         # the auto-bound family real instead of assumed.
         install = (
-            UV_PATH_PREFIX + f"uv pip install {upgrade_flag} {index_args} --python {py_bin} {spec} torch"
+            UV_PATH_PREFIX + f"uv pip install {upgrade_flag} --index-strategy unsafe-best-match {index_args} --python {py_bin} {spec} torch"
             " --extra-index-url https://download.pytorch.org/whl/cu129".replace("  ", " ")
         )
 

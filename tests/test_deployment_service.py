@@ -852,6 +852,13 @@ class TestBuildVllmInstallCommands(unittest.TestCase):
             {**base, "version": "0.33.0"}, "$HOME/.vllm", {"pypi": ""})
         self.assertNotIn("--upgrade-package", pinned)
         self.assertIn("vllm==0.33.0", pinned)
+        # Torch branches carry a second index (download.pytorch.org): uv's
+        # default first-index strategy once stranded the resolution on an
+        # ancient certifi published there, making vllm>=0.33.0 look
+        # unsatisfiable (incident 2026-11-03). Both indexes are first-party,
+        # so unsafe-best-match is correct.
+        self.assertIn("--index-strategy unsafe-best-match", latest)
+        self.assertIn("--index-strategy unsafe-best-match", pinned)
         # Source-build branch: an editable install from a fresh clone can
         # carry the same dist version, so it needs --reinstall-package.
         _, src = ds._build_vllm_install_commands(
