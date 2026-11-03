@@ -380,9 +380,6 @@ export const ZH: Record<string, string> = {
 
   'Mirror sources': '镜像源',
   'custom': '自定义',
-  'official': '官方',
-  'Applied to vLLM / torch installs to avoid download timeouts.':
-    '用于 vLLM / torch 安装，避免下载超时。',
   'Custom': '自定义',
   'pypi.org (official)': 'pypi.org（官方）',
   'Tsinghua': '清华',
