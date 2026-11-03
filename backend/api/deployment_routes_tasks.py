@@ -21,7 +21,12 @@ from fastapi import APIRouter, HTTPException
 from ..service import deployment_service as ds
 from ..service.deployment_service import DeploymentError
 from . import deployment as _dep
-from .deployment_common import _error_to_http, _probe_in_thread, _require_remote
+from .deployment_common import (
+    _active_task_payload,
+    _error_to_http,
+    _probe_in_thread,
+    _require_remote,
+)
 
 router = APIRouter(tags=["deployment"])
 
@@ -38,6 +43,10 @@ async def get_state():
     current_major = ds._major_driver_version(info.get("current_driver", ""))
     pending = ds.task_manager.pending_driver_task()
     cuda_unlocked = current_major is not None
+    # Which server the modal operates on — the UI renders it as a badge so
+    # an install is never triggered against the wrong (e.g. production)
+    # environment unnoticed.
+    config = _dep.config_manager.get_config()
     return {
         **state,
         "current_driver_major": current_major,
@@ -45,6 +54,16 @@ async def get_state():
             {"id": pending.id, "package": pending.result.get("package", ""), "status": pending.status}
             if pending else None
         ),
+        # Newest deployment task of any kind (any status) + log tail — the
+        # modal renders it as a global progress banner on tabs that do not
+        # surface the task themselves (audit gap: the docstring here used to
+        # claim active_task was surfaced while it was not).
+        "active_task": _active_task_payload(),
+        "target": {
+            "host": config.host,
+            "ssh_port": config.ssh_port,
+            "ssh_username": config.ssh_username,
+        },
         "locks": {
             "cuda": not cuda_unlocked,
         },

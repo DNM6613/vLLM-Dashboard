@@ -60,6 +60,9 @@ export interface CudaInfo {
   selected_driver_max_cuda: string;
   current_toolkit: string;
   installed_toolkit: string;
+  // Latest cuda-kind task (any status) + log tail — the tab renders the
+  // install progress / outcome in place.
+  active_task?: DeployTask | null;
 }
 
 export interface VllmInfo {
@@ -76,6 +79,9 @@ export interface VllmInfo {
   latest_version: string;
   selected: { version: string; runtime: string; cuda: string };
   snapshot: { version: string; previous_version: string; venv: string };
+  // Latest vllm-kind task (rollbacks included) + log tail — install
+  // progress / outcome rendered in place of the removed task center.
+  active_task?: DeployTask | null;
 }
 
 export interface DeployTask {
@@ -111,6 +117,12 @@ export interface DeployState {
   history: { ts: string; kind: string; title: string; status: string }[];
   current_driver_major: number | null;
   pending_driver_task: { id: string; package: string; status: string } | null;
+  // Newest deployment task of any kind (any status) + log tail — the
+  // modal renders it as a global progress banner on tabs that do not
+  // surface the task themselves.
+  active_task?: DeployTask | null;
+  // The server the deployment modal operates on (badge above the tabs).
+  target?: { host: string; ssh_port: number; ssh_username: string } | null;
   locks: { cuda: boolean };
 }
 

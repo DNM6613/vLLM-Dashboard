@@ -238,6 +238,20 @@ class DeploymentTaskManager(ReattachMixin):
                           if t.kind == kind and t.status in ("queued", "running")]
         return max(candidates, key=lambda t: t.created_at) if candidates else None
 
+    def latest_task(self, kinds: tuple[str, ...] | None = None) -> Task | None:
+        """Newest task of the given kinds (any status), for UI surfacing.
+
+        The read endpoints (state / cuda / vllm) render the outcome —
+        steps, log tail, error — in place of the removed task center, so
+        the newest task regardless of status is what they want (the
+        frontend applies its own freshness window to finished tasks).
+        created_at orders deterministically, same as list().
+        """
+        with self._lock:
+            candidates = [t for t in self._tasks.values()
+                          if kinds is None or t.kind in kinds]
+        return max(candidates, key=lambda t: t.created_at) if candidates else None
+
     def cancel(self, task_id: str) -> bool:
         with self._lock:
             task = self._tasks.get(task_id)

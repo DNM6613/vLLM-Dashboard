@@ -24,6 +24,7 @@ from ..service.deployment_service import (
 )
 from . import deployment as _dep
 from .deployment_common import (
+    _active_task_payload,
     _cuda_versions_dynamic,
     _disk_free_gb,
     _driver_sort_key,
@@ -236,6 +237,9 @@ async def get_cuda():
         "selected_driver_max_cuda": ds.driver_max_cuda(selected_major),
         "current_toolkit": toolkit,
         "installed_toolkit": state["snapshots"]["cuda"].get("installed_version", ""),
+        # Latest cuda-kind task (any status) + log tail — the tab renders
+        # install progress / outcome in place of a manual trip to the logs.
+        "active_task": _active_task_payload(("cuda",)),
     }
 
 
@@ -285,6 +289,9 @@ async def get_vllm():
             "cuda": state["selected"].get("cuda", ""),
         },
         "snapshot": state["snapshots"]["vllm"],
+        # Latest vllm-kind task, rollbacks included (they write the same
+        # venv) — install progress / outcome rendered in place.
+        "active_task": _active_task_payload(("vllm", "rollback_vllm")),
     }
 
 

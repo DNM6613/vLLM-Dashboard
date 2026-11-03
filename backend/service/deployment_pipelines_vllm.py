@@ -87,6 +87,17 @@ def _build_vllm_install_commands(payload: dict[str, Any], venv_path: str,
 
     version = (payload.get("version") or "latest").strip()
     spec = "vllm" if version in ("", "latest") else f"vllm=={version}"
+    # "Install latest" must actually move to the newest release: without an
+    # upgrade directive uv sees the already-installed vllm as satisfied and
+    # the step is a silent no-op reported as success (incident 2026-11-03:
+    # three consecutive 'Install vLLM (latest)' runs "succeeded" while
+    # 0.32.0 stayed put). --upgrade-package scopes the force to vllm only —
+    # torch is re-resolved solely when the new vllm requires it. A pinned
+    # spec (vllm==X.Y.Z) never satisfies an existing different version, so
+    # it needs no flag; the source-build branch installs from a fresh clone
+    # where the editable dist's version may be unchanged, hence
+    # --reinstall-package.
+    upgrade_flag = " --upgrade-package vllm" if spec == "vllm" else ""
 
     # Every branch below invokes uv, so each carries UV_PATH_PREFIX — a
     # bare `uv` fails in the non-login SSH shell when uv lives in
@@ -100,12 +111,12 @@ def _build_vllm_install_commands(payload: dict[str, Any], venv_path: str,
         branch = f" --branch v{version}" if version not in ("", "latest") else ""
         install = (
             UV_PATH_PREFIX + f"rm -rf /tmp/vllm-src-vdb && git clone --depth 1{branch} https://gh-proxy.com/https://github.com/vllm-project/vllm.git /tmp/vllm-src-vdb "
-            + f"&& uv pip install {index_args} --python {py_bin} -e /tmp/vllm-src-vdb".replace("  ", " ")
+            + f"&& uv pip install {index_args} --reinstall-package vllm --python {py_bin} -e /tmp/vllm-src-vdb".replace("  ", " ")
         )
     elif not cuda_version:
         # No CUDA version selected: plain vllm install — PyPI's default torch
         # build applies, no torch index is pinned.
-        install = UV_PATH_PREFIX + f"uv pip install {index_args} --python {py_bin} {spec}".replace("  ", " ")
+        install = UV_PATH_PREFIX + f"uv pip install {upgrade_flag} {index_args} --python {py_bin} {spec}".replace("  ", " ")
     elif payload.get("runtime_mode") == "system":
         # Torch wheels ship per CUDA toolkit version. Verified 2026-09-18:
         # CUDA 13 has two channels — cu130 (torch 2.9.0+) and cu132 (torch
@@ -123,14 +134,14 @@ def _build_vllm_install_commands(payload: dict[str, Any], venv_path: str,
             family = f"cu{cuda_version.replace('.', '')}"
         torch_index = f" --extra-index-url https://download.pytorch.org/whl/{family}"
         install = (
-            UV_PATH_PREFIX + f"uv pip install {index_args} --python {py_bin} {spec} torch{torch_index}".replace("  ", " ")
+            UV_PATH_PREFIX + f"uv pip install {upgrade_flag} {index_args} --python {py_bin} {spec} torch{torch_index}".replace("  ", " ")
         )
     else:
         # built-in runtime = explicit cu129 pin: the PyPI default torch build
         # is not named after its CUDA version, so pin the cu129 index to keep
         # the auto-bound family real instead of assumed.
         install = (
-            UV_PATH_PREFIX + f"uv pip install {index_args} --python {py_bin} {spec} torch"
+            UV_PATH_PREFIX + f"uv pip install {upgrade_flag} {index_args} --python {py_bin} {spec} torch"
             " --extra-index-url https://download.pytorch.org/whl/cu129".replace("  ", " ")
         )
 

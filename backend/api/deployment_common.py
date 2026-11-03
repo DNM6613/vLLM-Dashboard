@@ -82,3 +82,25 @@ def _driver_sort_key(row: dict[str, Any]) -> tuple[bool, int, str]:
     without an explicit sort the 5s polling visibly shuffles the list."""
     version = row.get("version")
     return (version is None, -(version or 0), row.get("package", ""))
+
+
+def _active_task_payload(kinds: tuple[str, ...] | None = None) -> dict[str, Any] | None:
+    """Latest deployment task (any status) of the given kinds, with its log
+    tail attached — the payload the UI renders as an in-place progress card.
+
+    In-memory tail first; after a dashboard restart the deque is empty, so
+    fall back to the log file so finished tasks still show their last lines.
+    ``kinds=None`` means "any kind" (the /state global banner); callers pass
+    the kinds their tab owns (vllm + rollback_vllm, cuda, driver). The lazy
+    ds import keeps the api->service import graph acyclic at module load.
+    """
+    from ..service import deployment_service as ds
+
+    task = ds.task_manager.latest_task(kinds)
+    if task is None:
+        return None
+    data = task.to_dict()
+    data["log_tail"] = (
+        ds.task_manager.tail(task.id, 12) or ds.task_manager.file_tail(task.id, 12)
+    )
+    return data

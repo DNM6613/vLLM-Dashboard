@@ -3,6 +3,7 @@ import { ChevronDown } from 'lucide-react';
 import type { VllmApplyPayload, VllmInfo } from '../../api/deployment';
 import { useI18n } from '../../i18n/context';
 import { Button } from '../ui/Button';
+import { isFreshFinished, taskActive, TaskPanel } from './TaskPanel';
 
 interface VllmTabProps {
   info: VllmInfo | null;
@@ -37,6 +38,10 @@ export function VllmTab({
   // list (offline) keeps the legacy free-text input. '__custom' is the
   // select's sentinel for "type a version that is not in the list".
   const available = info.available_versions ?? [];
+  // A queued/running vllm-kind task (install or rollback) keeps the apply
+  // button pinned to "Installing…" until it reaches a terminal state —
+  // the backend would reject a concurrent apply anyway.
+  const taskBusy = taskActive(info.active_task);
   const hasVersionList = available.length > 0;
   const inList = version !== 'latest' && available.includes(version);
   const selectValue = version === 'latest'
@@ -106,6 +111,13 @@ export function VllmTab({
         <div className="text-xs text-text-muted">
           {t('Currently installed: vLLM {version}', { version: info.vllm_version })}
         </div>
+      )}
+
+      {/* In-place install progress: steps, live log tail, error + suggestion.
+          Finished outcomes stay visible for a day (same window as the driver
+          tab) so a failure is never a silent flash. */}
+      {info.active_task && (taskActive(info.active_task) || isFreshFinished(info.active_task)) && (
+        <TaskPanel task={info.active_task} title={t('vLLM task progress')} />
       )}
 
       {/* version */}
@@ -282,9 +294,9 @@ export function VllmTab({
         <Button
           variant="primary"
           onClick={handleApply}
-          disabled={busy || acting || systemBlocked || (version !== 'latest' && !/^\d+\.\d+\.\d+$/.test(version.trim())) || (envMode === 'new' && pyVersion !== '' && !/^\d+\.\d{1,2}$/.test(pyVersion)) || (envMode === 'existing' && !venvName.trim())}
+          disabled={busy || acting || taskBusy || systemBlocked || (version !== 'latest' && !/^\d+\.\d+\.\d+$/.test(version.trim())) || (envMode === 'new' && pyVersion !== '' && !/^\d+\.\d{1,2}$/.test(pyVersion)) || (envMode === 'existing' && !venvName.trim())}
         >
-          {t('Install vLLM')}
+          {taskBusy ? t('Installing…') : t('Install vLLM')}
         </Button>
       </div>
     </div>

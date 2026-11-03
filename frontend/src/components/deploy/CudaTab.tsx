@@ -3,6 +3,7 @@ import { ChevronDown, Info, Lock, XCircle } from 'lucide-react';
 import type { CudaInfo } from '../../api/deployment';
 import { useI18n } from '../../i18n/context';
 import { Button } from '../ui/Button';
+import { isFreshFinished, taskActive, TaskPanel } from './TaskPanel';
 
 interface CudaTabProps {
   locked: boolean;
@@ -41,6 +42,9 @@ export function CudaTab({
   const incompatible = required != null && info.driver_major != null && info.driver_major < required;
   const selMajor = info.selected_driver_major;
   const selDiffers = selMajor != null && selMajor !== info.driver_major;
+  // A queued/running CUDA install keeps the apply button pinned to
+  // "Installing…" until it reaches a terminal state.
+  const taskBusy = taskActive(info.active_task);
 
   const handleApply = async () => {
     if (installSystem && (!version || incompatible)) return;
@@ -68,6 +72,11 @@ export function CudaTab({
         <div className="text-xs text-text-muted">
           {t('Currently installed system toolkit: CUDA {version}', { version: info.current_toolkit })}
         </div>
+      )}
+
+      {/* In-place install progress: steps, live log tail, error + suggestion. */}
+      {info.active_task && (taskActive(info.active_task) || isFreshFinished(info.active_task)) && (
+        <TaskPanel task={info.active_task} title={t('CUDA task progress')} />
       )}
 
       {info.versions_source === 'fallback' && (
@@ -201,9 +210,11 @@ export function CudaTab({
         <Button
           variant="primary"
           onClick={handleApply}
-          disabled={installSystem ? (!version || incompatible || busy || acting) : (busy || acting)}
+          disabled={installSystem ? (!version || incompatible || busy || acting || taskBusy) : (busy || acting || taskBusy)}
         >
-          {installSystem ? t('Install CUDA Toolkit') : t('Confirm selection')}
+          {taskBusy
+            ? t('Installing CUDA…')
+            : installSystem ? t('Install CUDA Toolkit') : t('Confirm selection')}
         </Button>
       </div>
     </div>

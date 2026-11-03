@@ -446,6 +446,18 @@ class TestTaskManager(unittest.TestCase):
             entries = json.load(f)
         self.assertEqual(len(entries), ds.DeploymentTaskManager.MAX_TASKS)
 
+    def test_latest_task_kind_filter(self):
+        mgr = ds.DeploymentTaskManager()
+        v = mgr.create("vllm", "v1", ["s1"])
+        v.status = "success"
+        v.created_at = "2026-01-01T00:00:00"
+        c = mgr.create("cuda", "c1", ["s1"])
+        c.created_at = "2026-01-01T00:00:01"
+        self.assertEqual(mgr.latest_task(("cuda",)).id, c.id)
+        self.assertEqual(mgr.latest_task(("vllm", "rollback_vllm")).id, v.id)
+        self.assertEqual(mgr.latest_task().id, c.id)  # newest overall
+        self.assertIsNone(mgr.latest_task(("reboot",)))
+
 
 class TestStateEndpoint(unittest.TestCase):
     def _get_state(self, current_driver: str, selected_cuda: str = "") -> dict:
@@ -473,6 +485,24 @@ class TestStateEndpoint(unittest.TestCase):
         body = self._get_state("")
         self.assertIsNone(body["current_driver_major"])
         self.assertTrue(body["locks"]["cuda"])
+
+    def test_state_surfaces_active_task(self):
+        # The state endpoint must surface the newest deployment task (with
+        # its log tail) — the in-place progress card's data source.
+        task = ds.Task("dep_test_1", "vllm", "Install vLLM 0.33.0", ["s1", "s2"])
+        task.status = "running"
+        with patch.object(ds.task_manager, "latest_task", return_value=task), \
+             patch.object(ds.task_manager, "tail", return_value=["[16:33:01] line"]), \
+             patch.object(ds.task_manager, "file_tail", return_value=[]):
+            body = self._get_state("580.65.06")
+        self.assertEqual(body["active_task"]["id"], "dep_test_1")
+        self.assertEqual(body["active_task"]["status"], "running")
+        self.assertEqual(body["active_task"]["log_tail"], ["[16:33:01] line"])
+
+    def test_state_active_task_none_when_no_tasks(self):
+        with patch.object(ds.task_manager, "latest_task", return_value=None):
+            body = self._get_state("580.65.06")
+        self.assertIsNone(body["active_task"])
 
 
 class TestDriversEndpoint(unittest.TestCase):
@@ -803,8 +833,31 @@ class TestBuildVllmInstallCommands(unittest.TestCase):
         for mode in ("system", "builtin"):
             _, install = ds._build_vllm_install_commands(
                 {**base, "runtime_mode": mode}, "$HOME/.vllm", {"pypi": ""})
-            self.assertIn("uv pip install --python $HOME/.vllm/bin/python vllm", install)
+            self.assertIn("uv pip install --upgrade-package vllm --python $HOME/.vllm/bin/python vllm", install)
             self.assertNotIn("torch", install)
+
+    def test_latest_install_forces_upgrade_but_pinned_does_not(self):
+        # Incident 2026-11-03: 'Install vLLM (latest)' ran
+        # `uv pip install vllm torch` — with 0.32.0 already installed uv saw
+        # the requirement satisfied and the step was a silent no-op reported
+        # as success (three runs in a row, version never moved). Latest mode
+        # must force-upgrade the vllm package only; a pinned spec resolves
+        # exactly and must not force-upgrade torch alongside it.
+        base = {"env_mode": "existing", "venv_name": ".vllm",
+                "runtime_mode": "system", "cuda_version": "13.0"}
+        _, latest = ds._build_vllm_install_commands(
+            {**base, "version": "latest"}, "$HOME/.vllm", {"pypi": ""})
+        self.assertIn("--upgrade-package vllm", latest)
+        _, pinned = ds._build_vllm_install_commands(
+            {**base, "version": "0.33.0"}, "$HOME/.vllm", {"pypi": ""})
+        self.assertNotIn("--upgrade-package", pinned)
+        self.assertIn("vllm==0.33.0", pinned)
+        # Source-build branch: an editable install from a fresh clone can
+        # carry the same dist version, so it needs --reinstall-package.
+        _, src = ds._build_vllm_install_commands(
+            {**base, "version": "latest", "source_build": True},
+            "$HOME/.vllm", {"pypi": ""})
+        self.assertIn("--reinstall-package vllm", src)
 
     def test_pypi_mirror_is_shell_quoted(self):
         # Audit 2026-10-20 P2-3: the mirror is user input interpolated into

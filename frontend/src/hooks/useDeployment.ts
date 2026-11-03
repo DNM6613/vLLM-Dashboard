@@ -167,12 +167,19 @@ export function useDeployment(open: boolean) {
   const handleCuda = useCallback((version: string, installSystem: boolean) =>
     runAction(async () => {
       const result = await applyCuda(version, installSystem);
+      // Pull the freshly created task (with its log tail) into the tab
+      // immediately; runAction's refreshState covers the global banner.
       if (result.task_id) setCuda(await getCudaInfo());
     }), [runAction]);
 
   const handleVllm = useCallback((payload: VllmApplyPayload) => runAction(
-    () => applyVllm(payload),
-  ), [runAction]);
+    async () => {
+      await applyVllm(payload);
+      // Pull the freshly created task (with its log tail) into the tab
+      // immediately — the tab panel must not wait for the next 5s poll.
+      await refreshVllm();
+    },
+  ), [runAction, refreshVllm]);
 
   const handleRollback = useCallback((target: 'driver' | 'vllm') => runAction(
     () => rollbackEnv(target),
