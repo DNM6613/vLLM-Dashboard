@@ -12,6 +12,7 @@ import logging
 import shlex
 import socket
 import time
+from collections.abc import Callable
 from typing import Any
 
 import httpx
@@ -23,6 +24,26 @@ from .settings import settings
 logger = logging.getLogger(__name__)
 
 HEALTH_REACH_PROBE_TIMEOUT = 2
+
+# Audit 2026-11-04 D-17: the SSH probe needs the remote executor, but the
+# config layer must not depend on the executor layer. The factory is
+# injected at composition time (``main.py`` wiring) instead of importing
+# the executor here; the lazy-import fallback keeps the old behavior when
+# no factory was injected (tests, standalone use).
+_executor_factory: Callable[[], Any] | None = None
+
+
+def set_remote_executor_factory(factory: Callable[[], Any]) -> None:
+    """Composition-time injection: how the SSH probe reaches the executor."""
+    global _executor_factory
+    _executor_factory = factory
+
+
+def _get_remote_executor() -> Any:
+    if _executor_factory is not None:
+        return _executor_factory()
+    from ..executor.remote_executor import get_remote_executor
+    return get_remote_executor()
 
 
 class ConnectionProbeMixin:
@@ -131,8 +152,7 @@ class ConnectionProbeMixin:
 
     async def _check_ssh(self) -> tuple[str, ConnectionDetail]:
         try:
-            from ..executor.remote_executor import get_remote_executor
-            executor = get_remote_executor()
+            executor = _get_remote_executor()
 
             with self._lock:
                 cached_version = self._ssh_version

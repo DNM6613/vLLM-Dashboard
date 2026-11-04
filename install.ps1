@@ -7,7 +7,11 @@
 # 可选环境变量: VLLM_DASHBOARD_REPO（默认内网 Gitea 镜像 https://10.131.1.14/uforce/vLLM-Dashboard，
 #               可改 https://github.com/DNM6613/vLLM-Dashboard；IP 主机需另设
 #               VLLM_DASHBOARD_CACERT=/path/ca.crt 或 VLLM_DASHBOARD_INSECURE=1）、
-#               VLLM_DASHBOARD_BRANCH（默认 master）
+#               VLLM_DASHBOARD_BRANCH（默认 master；**生产安装请钉死 release
+#               tag**：VLLM_DASHBOARD_BRANCH=v1.x.y —— branch 在两次发布之间
+#               是未验证的移动靶，审计 2026-11-04 D-31）、
+#               VLLM_DASHBOARD_SHA256（tarball 期望 SHA256；源不提供 Archive-Sha256
+#               响应头时为必需，否则安装中止——审计 2026-11-04 D-05）
 param([string]$InstallDir = "")
 
 $ErrorActionPreference = "Stop"
@@ -52,19 +56,33 @@ if ((Test-Path (Join-Path $InstallDir "native_install.sh")) -or (Test-Path (Join
     }
     curl.exe @curlArgs "$Repo/archive/$Branch.tar.gz" -o $tmpTar -D $tmpHeaders
     if ($LASTEXITCODE -ne 0) { Write-Host "  ✗ 下载失败" -ForegroundColor Red; exit 1 }
-    # 完整性校验（GitHub 提供 Archive-Sha256 头；自定义镜像源无此头则跳过）
+    # 完整性校验（审计 2026-11-04 D-05：无校验和即失败——不再"跳过校验"）
+    # 期望 sha256 按优先级取自：
+    #   1) Archive-Sha256 响应头（GitHub 提供）；
+    #   2) 环境变量 VLLM_DASHBOARD_SHA256（操作者显式提供）；
+    #   3) 两者皆无 → 中止，绝不安装未经校验的 tarball。
     $headerLine = Get-Content $tmpHeaders -ErrorAction SilentlyContinue | Where-Object { $_ -match '^Archive-Sha256:' } | Select-Object -First 1
     if ($headerLine) {
         $expectedSha = (($headerLine -split ':', 2)[1]).Trim().ToLower()
-        $actualSha = (Get-FileHash -Algorithm SHA256 -Path $tmpTar).Hash.ToLower()
-        if ($actualSha -ne $expectedSha) {
-            Write-Host "  ✗ Tarball SHA256 不匹配（镜像可能被篡改）" -ForegroundColor Red
+    } else {
+        $expectedSha = "$env:VLLM_DASHBOARD_SHA256".Trim().ToLower()
+        if (-not $expectedSha) {
+            Write-Host "  [FAIL] 无法执行完整性校验：源 $Repo 不提供 Archive-Sha256 响应头，且未设置 VLLM_DASHBOARD_SHA256。" -ForegroundColor Red
+            Write-Host '         请任选以下一种方式解决后重试：' -ForegroundColor Red
+            Write-Host '           1) $env:VLLM_DASHBOARD_SHA256=<tarball sha256>（值从发布方/发布说明获取）；或' -ForegroundColor Red
+            Write-Host '           2) 改用提供 Archive-Sha256 响应头的源（如 https://github.com/DNM6613/vLLM-Dashboard）。' -ForegroundColor Red
             exit 1
         }
-        Write-Host "  ✓ SHA256 校验通过" -ForegroundColor Green
-    } else {
-        Write-Host "  ⚠ 该仓库不提供校验和，跳过完整性校验" -ForegroundColor Yellow
+        Write-Host "  [WARN] 源未提供 Archive-Sha256 头，使用 VLLM_DASHBOARD_SHA256 校验" -ForegroundColor Yellow
     }
+    $actualSha = (Get-FileHash -Algorithm SHA256 -Path $tmpTar).Hash.ToLower()
+    if ($actualSha -ne $expectedSha) {
+        Write-Host "  ✗ Tarball SHA256 不匹配（镜像可能被篡改）" -ForegroundColor Red
+        Write-Host "    expected: $expectedSha" -ForegroundColor Red
+        Write-Host "    actual:   $actualSha" -ForegroundColor Red
+        exit 1
+    }
+    Write-Host "  ✓ SHA256 校验通过" -ForegroundColor Green
     New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
     tar.exe -xzf $tmpTar -C $InstallDir --strip-components=1
     Remove-Item $tmpTar, $tmpHeaders -ErrorAction SilentlyContinue
@@ -91,7 +109,10 @@ Write-Host "`n[3/5] 创建虚拟环境并安装依赖..." -ForegroundColor Yello
 python -m venv venv
 & ".\venv\Scripts\Activate.ps1"
 python -m pip install --upgrade pip
-pip install -r requirements.txt
+# Audit 2026-11-04 D-32: locked + hash-verified install — the SAME posture
+# as the Dockerfile and CI (requirements.txt was `>=`-floor only and let
+# the native track drift from the pinned container track over time).
+pip install --require-hashes -r requirements-lock.txt
 if ($LASTEXITCODE -eq 0) {
     Write-Host "  ✓ 依赖安装成功" -ForegroundColor Green
 } else {
@@ -131,6 +152,22 @@ if ((Test-Path "frontend") -and (Get-Command node -ErrorAction SilentlyContinue)
     Write-Host "  原生部署需先构建前端，否则 http://localhost:5174 仅提供 API 与 /docs" -ForegroundColor Yellow
     Write-Host "  安装 Node.js 18+ 后重跑本脚本，或手动执行: cd frontend; npm ci; npm run build; Copy-Item -Recurse dist ..\static" -ForegroundColor Yellow
 }
+
+# Audit 2026-11-04 D-31: the tarball carries no .git info, so print
+# everything an operator needs to audit WHAT was installed — branch/tag
+# used, fetch time, the verified sha256, and the app version.
+$appVer = ""
+$verFile = Join-Path (Get-Location) "backend\__init__.py"
+if (Test-Path $verFile) {
+    $m = Select-String -Path $verFile -Pattern '__version__ = "([^"]+)"' | Select-Object -First 1
+    if ($m) { $appVer = $m.Matches[0].Groups[1].Value }
+}
+Write-Host "`n安装版本信息 (审计 2026-11-04 D-31):" -ForegroundColor Cyan
+Write-Host "  branch/tag:   $Branch  （生产安装请钉死 release tag: VLLM_DASHBOARD_BRANCH=v1.x.y）" -ForegroundColor Gray
+Write-Host "  获取时间:     $([DateTimeOffset]::Now.ToString('yyyy-MM-dd HH:mm:ss zzz'))" -ForegroundColor Gray
+$shaDisplay = if ($actualSha) { $actualSha } else { "<已有安装，跳过下载>" }
+Write-Host "  tarball sha:  $shaDisplay" -ForegroundColor Gray
+Write-Host "  app version:  $appVer  (backend/__init__.py)" -ForegroundColor Gray
 
 Write-Host "`n========================================" -ForegroundColor Cyan
 Write-Host "  安装完成!" -ForegroundColor Cyan

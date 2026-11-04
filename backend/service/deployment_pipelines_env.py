@@ -174,6 +174,15 @@ def _run_cuda(ctx: TaskContext, version: str, pkg: str) -> None:
             raise DeploymentError(
                 f"nvcc verification failed: {(verify.get('stdout') or verify.get('stderr')).strip()}"
             )
+        # audit 2026-11-04 D-09: the measured toolkit version must match the
+        # requested one (same strictness as the vLLM rollback path) — a toolkit
+        # the repo actually installed that differs from the request must not be
+        # silently recorded as a successful CUDA install.
+        if version and found != version:
+            raise DeploymentError(
+                f"CUDA version mismatch: requested {version} but nvcc reports "
+                f"{found} — the toolkit install did not land on the requested version"
+            )
         _ds.deployment_state.set_snapshot("cuda", installed_version=found,
                                           toolkit_path="/usr/local/cuda")
     ctx.log(f"CUDA toolkit {found or version} installed and verified.")

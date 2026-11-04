@@ -19,8 +19,14 @@ const { modelStoreApi, useModelStoreMock } = vi.hoisted(() => {
   };
 });
 
+// Identity translation with {var} interpolation, mirroring the real
+// i18n `t` (audit 2026-11-04 D-19 needs the interpolated message).
 const { tIdentity } = vi.hoisted(() => ({
-  tIdentity: (key: string) => key,
+  tIdentity: (key: string, vars?: Record<string, string | number>) =>
+    Object.entries(vars ?? {}).reduce(
+      (s, [k, v]) => s.split(`{${k}}`).join(String(v)),
+      key,
+    ),
 }));
 
 // Polling probes resolve immediately; they only keep the hook's state
@@ -55,9 +61,19 @@ describe('useServerConfig shutdown', () => {
     vi.clearAllMocks();
   });
 
-  it('resets the shutdown state when the power action fails', async () => {
+  // Audit 2026-11-04 D-19: the old contract (rethrow + dialog already
+  // closed) WAS the defect — an unhandled rejection with zero feedback.
+  // New contract: no rejection; the dialog stays open carrying the error.
+  it('keeps the dialog open with the error when the power action fails', async () => {
     vi.mocked(powerOffServer).mockRejectedValueOnce(new Error('BMC unreachable'));
     const { result, unmount } = renderHook(() => useServerConfig());
+
+    // Open the dialog first (the real user path): requestShutdownServer
+    // flips shutdownRequested to true.
+    await act(async () => {
+      result.current.requestShutdownServer();
+    });
+    expect(result.current.shutdownRequested).toBe(true);
 
     let failed = false;
     await act(async () => {
@@ -70,8 +86,12 @@ describe('useServerConfig shutdown', () => {
 
     expect(powerOffServer).toHaveBeenCalledWith('off');
     expect(powerOffServer).toHaveBeenCalledTimes(1);
-    expect(failed).toBe(true);
+    // no unhandled rejection anymore — the failure is surfaced instead
+    expect(failed).toBe(false);
     expect(result.current.shuttingDown).toBe(false);
+    // the dialog stays open (shutdownRequested still true) and carries the error
+    expect(result.current.shutdownRequested).toBe(true);
+    expect(result.current.powerActionError).toBe('Power action failed: BMC unreachable');
     unmount();
   });
 

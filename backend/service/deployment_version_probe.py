@@ -35,7 +35,7 @@ from ..executor.remote.deployment_commands import (
     CUDA_REPO_VERSIONS_CMD,
     parse_cuda_repo_versions,
 )
-from .deployment_common import _CUDA_VERSIONS, CUDA_MIN_DRIVER
+from .deployment_common import _CUDA_VERSIONS, CUDA_MIN_DRIVER, mirror_host_is_reserved
 
 logger = logging.getLogger(__name__)
 
@@ -171,8 +171,21 @@ def get_vllm_available_versions(mirror: str = "") -> list[str]:
         urls.append(derived)
     versions: list[str] = []
     for url in urls:
+        # audit 2026-11-04 D-10 (F-BE-05): skip reserved-range hosts
+        # outright — this fetch runs FROM THE DASHBOARD HOST, so a mirror
+        # pointing at 169.254.169.254 would probe the cloud metadata
+        # endpoint. The ingress check (validate_mirror_url) covers new
+        # writes; this covers state written before it landed.
+        if mirror_host_is_reserved(url):
+            logger.warning("vLLM version probe skipped reserved-range host: %s", url)
+            continue
         try:
-            resp = httpx.get(url, timeout=15, follow_redirects=True)
+            # follow_redirects=False (audit 2026-11-04 D-10): a mirror host
+            # the caller controls (DNS / reverse proxy) must not be able to
+            # steer this dashboard-host fetch to any other internal http
+            # endpoint. A redirecting mirror simply fails the probe and the
+            # picker degrades gracefully (pypi.org first / empty list).
+            resp = httpx.get(url, timeout=15, follow_redirects=False)
             resp.raise_for_status()
             versions = parse_vllm_releases((resp.json() or {}).get("releases"))
             if versions:

@@ -42,7 +42,7 @@ function renderCard() {
 
 describe('ModelStatusCard detailed metrics collapse', () => {
   beforeEach(() => {
-    useModelStatusStore.setState({ model });
+    useModelStatusStore.setState({ model, error: null });
   });
 
   afterEach(() => {
@@ -71,5 +71,27 @@ describe('ModelStatusCard detailed metrics collapse', () => {
     expect(screen.getByText('Avg TTFT (s)')).toBeTruthy();
     expect(screen.getByText('Avg E2E Latency (s)')).toBeTruthy();
     expect(screen.queryByText('Avg TTFT/E2E (s)')).toBeNull();
+  });
+});
+
+describe('ModelStatusCard fetch failure (audit 2026-11-04 D-25)', () => {
+  afterEach(() => {
+    cleanup();
+    useModelStatusStore.setState({ model: null, error: null });
+  });
+
+  it('shows the error with a retry instead of loading forever', () => {
+    useModelStatusStore.setState({ model: null, error: 'Request timeout' });
+    renderCard();
+    expect(screen.queryByText('Loading…')).toBeNull();
+    expect(screen.getByText('Request timeout')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy();
+  });
+
+  it('shows the loading state only while there is neither data nor error', () => {
+    useModelStatusStore.setState({ model: null, error: null });
+    renderCard();
+    expect(screen.getByText('Loading…')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
   });
 });

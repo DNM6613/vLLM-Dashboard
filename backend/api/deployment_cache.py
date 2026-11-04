@@ -1,9 +1,15 @@
-"""Deployment API — shared endpoint helpers.
+"""Deployment API — shared endpoint helpers + response TTL cache.
 
 Split out of ``api/deployment.py`` (file-size gate). Route groups live in
-``api/deployment_routes_env.py`` / ``api/deployment_routes_tasks.py``.
-``config_manager`` and ``get_remote_executor`` are read through the
-``api.deployment`` facade so tests patching those names keep working.
+``api/deployment_routes_env.py`` / ``api/deployment_routes_driver.py`` /
+``api/deployment_routes_tasks.py``. ``config_manager`` and
+``get_remote_executor`` are read through the ``api.deployment`` facade so
+tests patching those names keep working.
+
+Renamed from ``deployment_common.py`` (audit 2026-11-04 D-17): the name
+collided with ``service/deployment_common.py`` and the two files' contents
+are unrelated (this one is the API-layer response cache + endpoint
+helpers).
 """
 
 from __future__ import annotations
@@ -61,6 +67,18 @@ def _error_to_http(e: DeploymentError) -> HTTPException:
 _read_cache: dict[str, tuple[float, Any]] = {}
 _read_inflight: dict[str, asyncio.Task[Any]] = {}
 _read_cache_lock = threading.Lock()
+
+
+def reset_read_cache() -> None:
+    """Test reset hook (audit 2026-11-04 D-29 / F-QA-02a): clear the api-layer
+    TTL payload cache and the single-flight dedup table. Same public posture as
+    the service-layer ``deployment_version_probe.reset_caches()`` — the F-QA-02
+    root cause was exactly that the api layer had no such hook, so /cuda and
+    /vllm probe results leaked across tests and masked a red test for 2 days.
+    """
+    with _read_cache_lock:
+        _read_cache.clear()
+        _read_inflight.clear()
 
 
 async def cached_deployment_read(key: str, ttl: float, bypass: bool, compute):

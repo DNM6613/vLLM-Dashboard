@@ -40,7 +40,7 @@ const base: ModelRuntimeStatus = {
 describe('modelStatus store', () => {
   beforeEach(() => {
     vi.mocked(getModelRuntimeStatus).mockReset();
-    useModelStatusStore.setState({ model: null });
+    useModelStatusStore.setState({ model: null, error: null });
   });
 
   it('keeps the same reference when the polled status is unchanged', async () => {
@@ -62,5 +62,19 @@ describe('modelStatus store', () => {
     vi.mocked(getModelRuntimeStatus).mockResolvedValue({ ...base, running_requests: 3, timestamp: 2 });
     await useModelStatusStore.getState().fetchModelStatus();
     expect(useModelStatusStore.getState().model).not.toBe(first);
+  });
+
+  // Audit 2026-11-04 D-25: a failed first fetch must leave a visible error
+  // (the card shows it + a retry) instead of a permanent "Loading…".
+  it('records the fetch error when the first fetch fails and clears it on the next success', async () => {
+    vi.mocked(getModelRuntimeStatus).mockRejectedValueOnce(new Error('Network Error'));
+    await useModelStatusStore.getState().fetchModelStatus();
+    expect(useModelStatusStore.getState().model).toBeNull();
+    expect(useModelStatusStore.getState().error).toBe('Network error');
+
+    vi.mocked(getModelRuntimeStatus).mockResolvedValueOnce({ ...base, timestamp: 1 });
+    await useModelStatusStore.getState().fetchModelStatus();
+    expect(useModelStatusStore.getState().model).not.toBeNull();
+    expect(useModelStatusStore.getState().error).toBeNull();
   });
 });

@@ -10,8 +10,9 @@ from __future__ import annotations
 
 import re
 from datetime import datetime
+from urllib.parse import urlsplit
 
-from ..config.server_config import has_parent_path_segment
+from ..config.server_config import _check_reserved_ipv4, has_parent_path_segment
 
 # ---- compatibility rules (spec) -------------------------------------------
 # Minimum driver major per CUDA toolkit version — NVIDIA CUDA Toolkit release
@@ -73,6 +74,63 @@ URL_RE = re.compile(
     r"(?:/[\w.\-~]+)*/?"
     r"(\?[^\s]*)?$"
 )
+
+# audit 2026-11-04 D-10 (F-BE-05): URL_RE only checks the SHAPE of a mirror
+# URL — the host may be a literal IPv4 in a reserved range
+# (http://169.254.169.254/simple passes it), and the vLLM version probe then
+# dereferences that host FROM THE DASHBOARD HOST (deployment_version_probe),
+# turning an API caller into an SSRF oracle over the cloud metadata
+# endpoint / internal http surface. The checks below reject reserved-range
+# literal-IPv4 hosts with the same ranges server_config enforces for
+# host/bmc_host (_check_reserved_ipv4: 0/8, 127/8, 169.254/16, 224/4+).
+# Domain hosts are not DNS-resolved at write time (no network call); the
+# probe additionally skips reserved-range hosts at fetch time so state
+# written before this check is also covered.
+
+def _mirror_host_octets(value: str) -> list[int] | None:
+    """Literal-IPv4 host of a URL as octets; None for domain / IPv6 /
+    unparsable hosts."""
+    try:
+        host = urlsplit(value).hostname or ""
+    except ValueError:
+        return None
+    parts = host.split(".")
+    if len(parts) != 4 or not all(p.isdigit() for p in parts):
+        return None
+    octets = [int(p) for p in parts]
+    if any(o > 255 for o in octets):
+        return None
+    return octets
+
+
+def mirror_host_is_reserved(value: str) -> bool:
+    """True when a URL's host is a literal IPv4 in a reserved range (same
+    ranges as ``server_config._check_reserved_ipv4``)."""
+    octets = _mirror_host_octets(value)
+    if octets is None:
+        return False
+    try:
+        _check_reserved_ipv4(octets, "mirror host")
+    except ValueError:
+        return True
+    return False
+
+
+def validate_mirror_url(value: str, field: str) -> str:
+    """Mirror URL ingress check (audit 2026-11-04 D-10, F-BE-05): URL_RE
+    format plus the reserved-IP-host rejection above. Raises ValueError
+    (the API layer maps it to 400)."""
+    if not value:
+        return value
+    if not URL_RE.fullmatch(value):
+        raise ValueError(f"Invalid mirror URL for {field}")
+    if mirror_host_is_reserved(value):
+        raise ValueError(
+            f"Mirror host for {field} is in a reserved range (0.0.0.0/8, "
+            "127.0.0.0/8, 169.254.0.0/16, or 224.0.0.0/4+); a routable "
+            "host is required")
+    return value
+
 
 TASK_STATUSES = ("queued", "running", "success", "failed",
                  "cancelled", "awaiting_reboot", "interrupted")

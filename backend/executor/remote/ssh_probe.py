@@ -13,22 +13,37 @@ Two layers feed the header's SSH light:
   service-level fields (connected / latency); when the cache goes stale a
   bounded fresh round self-heals it, so a dead or wedged thread cannot pin
   a stale "connected" for minutes.
+
+Split per the file-size gate (<=300 lines): one fresh round (``_probe_once``
++ the error classifier + its command timeout) lives in
+``ssh_probe_round.py``; the cache / thread state and the per-request read
+path stay here and re-export the round module's names.
 """
 from __future__ import annotations
 
 import concurrent.futures
-import contextlib
 import logging
 import threading
 import time
 from typing import Any
 
-from .net_probe import icmp_ping, ssh_ping
-from .ssh import ssh_pool
+from .net_probe import icmp_ping as icmp_ping
+from .net_probe import ssh_ping as ssh_ping
+
+# The ssh_pool module object is re-exported so tests can reach it as
+# ``ssh_probe.ssh_pool`` (they mutate ``ssh_pool.get`` on the object).
+from .ssh import ssh_pool as ssh_pool
+from .ssh_probe_round import (
+    SSH_PROBE_CMD_TIMEOUT as SSH_PROBE_CMD_TIMEOUT,
+)
+from .ssh_probe_round import (
+    _classify_service_error as _classify_service_error,
+)
+from .ssh_probe_round import (
+    _probe_once as _probe_once,
+)
 
 logger = logging.getLogger(__name__)
-
-SSH_PROBE_CMD_TIMEOUT = 5
 
 SSH_PROBE_INTERVAL = 1.0
 # Audit 2026-10-22 BCK-2 residue: beyond this cache age the shared probe
@@ -71,89 +86,6 @@ def _ssh_probe_fingerprint(config) -> tuple:
         config.ssh_password,
         config.ssh_key_path or "",
     )
-
-def _classify_service_error(error: str) -> str:
-    if "authentication" in error.lower() or "permission denied" in error.lower():
-        return "auth"
-    return "no_response"
-
-def _probe_once(config) -> dict[str, Any]:
-    if not config.host or config.host in ("localhost", "127.0.0.1"):
-        return {
-            "connected": False,
-            "error": "Remote host not configured",
-            "error_code": "not_configured",
-            "host_down": True,
-            "net_state": "down",
-            "latency_ms": None,
-        }
-
-    start_time = time.time()
-    # Network layer first: one ICMP echo (1 s budget). Ping failure means
-    # the host is unreachable — skip the SSH round trip entirely (the fast
-    # path behind the header light's red state).
-    try:
-        rtt = icmp_ping(config.host)
-    except OSError:
-        rtt = None
-    if rtt is None:
-        return {
-            "connected": False,
-            "host_down": True,
-            "error": "host unreachable (ping no response)",
-            "error_code": "ping",
-            "net_state": "down",
-            "latency_ms": round((time.time() - start_time) * 1000, 2),
-        }
-    client = None
-    try:
-        # Reuse the shared pool: when a healthy idle connection is pooled the
-        # probe costs one channel round-trip, not a full SSH handshake
-        # (this probe runs every second).
-        client = ssh_pool.get(
-            config.host,
-            config.ssh_port,
-            config.ssh_username,
-            config.ssh_password,
-            config.ssh_key_path or "",
-        )
-        _stdin, stdout, _stderr = client.exec_command(
-            "echo ok", timeout=SSH_PROBE_CMD_TIMEOUT)
-        out = stdout.read().decode("utf-8", errors="replace")
-        latency_ms = round((time.time() - start_time) * 1000, 2)
-
-        if out.strip() == "ok":
-            return {
-                "connected": True,
-                "latency_ms": latency_ms,
-                "host": config.host,
-                "port": config.ssh_port,
-                "username": config.ssh_username,
-                "error_code": None,
-                "net_state": "up",
-            }
-        else:
-            return {
-                "connected": False,
-                "error": "SSH probe returned unexpected output",
-                "error_code": "no_response",
-                "net_state": "up",
-                "latency_ms": latency_ms
-            }
-    except Exception as e:
-        latency_ms = round((time.time() - start_time) * 1000, 2)
-        return {
-            "connected": False,
-            "error": str(e)[:200],
-            "error_code": _classify_service_error(str(e)),
-            "net_state": "up",
-            "latency_ms": latency_ms
-        }
-    finally:
-        if client is not None:
-            with contextlib.suppress(Exception):
-                ssh_pool.release(
-                    client, config.host, config.ssh_port, config.ssh_username)
 
 def _run_ssh_probe() -> dict[str, Any]:
     global _ssh_probe_cache, _ssh_probe_fp, _ssh_probe_ts

@@ -123,14 +123,17 @@ describe('useDeployment.loadAll', () => {
       await act(async () => {
         vi.advanceTimersByTime(5000);
       });
-      // first tick fires a fresh round
-      expect(vi.mocked(api.getDrivers)).toHaveBeenCalledTimes(2);
+      // Audit 2026-11-04 D-24: loadAll now shares the pollInFlight guard,
+      // so the tick is skipped while the (never-settling) loadAll round is
+      // still in flight — an overlapping round would fire 10 concurrent
+      // SSH probes.
+      expect(vi.mocked(api.getDrivers)).toHaveBeenCalledTimes(1);
 
       await act(async () => {
         vi.advanceTimersByTime(5000);
       });
-      // second tick lands while round 1 never settles -> skipped
-      expect(vi.mocked(api.getDrivers)).toHaveBeenCalledTimes(2);
+      // second tick also lands while round 1 never settles -> skipped
+      expect(vi.mocked(api.getDrivers)).toHaveBeenCalledTimes(1);
     } finally {
       vi.useRealTimers();
     }

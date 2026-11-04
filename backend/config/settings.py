@@ -10,6 +10,13 @@ class Settings(BaseSettings):
         default="",
         validation_alias=AliasChoices("VLLM_DASHBOARD_API_KEY", "API_KEY"),
     )
+    # audit 2026-11-04 D-34: explicit confirmation for open auth. When no
+    # API_KEY is set the server binds 0.0.0.0 with the auth gate open —
+    # startup is now refused unless the operator EXPLICITLY confirms by
+    # setting this to the exact string "1". Strict "1" semantics: any other
+    # value (or unset) is treated as "not confirmed". See
+    # check_open_auth_policy() in backend/main.py.
+    DEPLOY_ALLOW_OPEN_AUTH: str = ""
     SSH_STRICT_HOST_KEY: bool = Field(
         default=True,
         validation_alias=AliasChoices(

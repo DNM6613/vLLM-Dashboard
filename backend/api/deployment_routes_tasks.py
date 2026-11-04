@@ -21,7 +21,7 @@ from fastapi import APIRouter, HTTPException
 from ..service import deployment_service as ds
 from ..service.deployment_service import DeploymentError
 from . import deployment as _dep
-from .deployment_common import (
+from .deployment_cache import (
     _active_task_payload,
     _error_to_http,
     _probe_in_thread,
@@ -87,8 +87,15 @@ async def put_state(body: dict[str, Any]):
                 value = str(mirrors[key] or "").strip()
                 if len(value) > _MIRROR_URL_MAX:
                     raise HTTPException(status_code=400, detail=f"Mirror URL too long for {key}")
-                if value and not ds.URL_RE.fullmatch(value):
-                    raise HTTPException(status_code=400, detail=f"Invalid mirror URL for {key}")
+                # audit 2026-11-04 D-10 (F-BE-05): format plus reserved-
+                # IPv4-host rejection — a mirror host is dereferenced from
+                # the dashboard host by the version probe (SSRF surface),
+                # so 169.254.169.254 / 127.x / 0.x / 224+ must be refused.
+                if value:
+                    try:
+                        ds.validate_mirror_url(value, key)
+                    except ValueError as e:
+                        raise HTTPException(status_code=400, detail=str(e))
         ds.deployment_state.update_section("mirrors", **{k: str(v or "") for k, v in mirrors.items() if k in ("pypi", "hf")})
     selected = body.get("selected")
     if isinstance(selected, dict):

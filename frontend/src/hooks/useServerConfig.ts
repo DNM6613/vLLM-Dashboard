@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { isAuthRequired } from '../stores/auth';
 import { errMsg, useModelStore } from '../stores/model';
 import { getServerConfig, getSshStatus, getServerHealth, getDashboardHealth, updateServerConfig, powerOffServer, powerOnServer, getBmcStatus, resetModelsAfterPowerOff } from '../api/serverConfig';
 import type { ServerConfig as ServerConfigType, BmcStatus, ServerHealth, PowerAction } from '../types';
@@ -32,8 +33,16 @@ export function useServerConfig() {
   const [shuttingDown, setShuttingDown] = useState(false);
   const shuttingDownRef = useRef(false);
   const [shutdownRequested, setShutdownRequested] = useState(false);
+  // Audit 2026-11-04 D-19: a failed power action must not vanish — the
+  // dialog stays open with this error (or the header shows it if the user
+  // closed the dialog mid-flight).
+  const [powerActionError, setPowerActionError] = useState<string | null>(null);
   const [powerOning, setPowerOning] = useState(false);
   const powerOningRef = useRef(false);
+  // Audit 2026-11-04 D-20: a failed power-on used to just clear the waiting
+  // state — the user never learned the request didn't go through.
+  const [powerOnError, setPowerOnError] = useState<string | null>(null);
+  const clearPowerOnError = useCallback(() => setPowerOnError(null), []);
 
   const [configLoadFailed, setConfigLoadFailed] = useState(false);
   // Audit 2026-10-22 FE-11: stable identity so the retry effect below can
@@ -155,6 +164,9 @@ export function useServerConfig() {
 
   useEffect(() => {
     const tick = () => {
+      // Audit 2026-11-04 D-26: while the API-key gate is up every probe
+      // would just 401 again — skip the tick (keeps the last rendered light).
+      if (isAuthRequired()) return;
       if (sshProbeInFlightRef.current) return;
       sshProbeInFlightRef.current = true;
       checkSshConnection().finally(() => { sshProbeInFlightRef.current = false; });
@@ -166,6 +178,8 @@ export function useServerConfig() {
 
   useEffect(() => {
     const tick = () => {
+      // Audit 2026-11-04 D-26: see the SSH tick above.
+      if (isAuthRequired()) return;
       if (apiBmcProbeInFlightRef.current) return;
       apiBmcProbeInFlightRef.current = true;
       checkApiBmcConnection().finally(() => { apiBmcProbeInFlightRef.current = false; });
@@ -199,13 +213,22 @@ export function useServerConfig() {
     setShutdownRequested(true);
   }, []);
 
+  // Audit 2026-11-04 D-19: the dialog used to close BEFORE the request and
+  // a rejection was left unhandled — zero feedback when the power action
+  // didn't go through. Now the dialog only closes on success; on failure it
+  // stays open carrying the error so the user can retry or cancel.
   const confirmPowerAction = useCallback(async (action: PowerAction) => {
-    setShutdownRequested(false);
+    setPowerActionError(null);
     if (shuttingDownRef.current) return;
     shuttingDownRef.current = true;
     setShuttingDown(true);
     try {
       await powerOffServer(action);
+      setShutdownRequested(false);
+    } catch (error: unknown) {
+      setPowerActionError(
+        t('Power action failed: {msg}', { msg: errMsg(error) || t('unknown error') }),
+      );
     } finally {
       shuttingDownRef.current = false;
       setShuttingDown(false);
@@ -213,7 +236,7 @@ export function useServerConfig() {
         .then(() => useModelStore.getState().fetchModels())
         .catch(() => {  });
     }
-  }, []);
+  }, [t]);
 
   const cancelShutdownServer = useCallback(() => {
     setShutdownRequested(false);
@@ -223,13 +246,19 @@ export function useServerConfig() {
     if (powerOningRef.current) return;
     powerOningRef.current = true;
     setPowerOning(true);
+    setPowerOnError(null);
     try {
       await powerOnServer();
+    } catch (error: unknown) {
+      // Audit 2026-11-04 D-20: record the failure for the header's inline
+      // error, then keep rethrowing — the caller clears its waiting state.
+      setPowerOnError(t('Power-on failed: {msg}', { msg: errMsg(error) || t('unknown error') }));
+      throw error;
     } finally {
       powerOningRef.current = false;
       setPowerOning(false);
     }
-  }, []);
+  }, [t]);
 
   const bmcConfigured = bmcStatus.configured || (serverConfig.bmc_host !== '' && !bmcProbed);
   const sshConnected = sshLight.connected;
@@ -254,10 +283,13 @@ export function useServerConfig() {
     serverVersion,
     shuttingDown,
     shutdownRequested,
+    powerActionError,
     requestShutdownServer,
     confirmPowerAction,
     cancelShutdownServer,
     powerOning,
+    powerOnError,
+    clearPowerOnError,
     handlePowerOnServer,
     handleSaveConfig,
   };

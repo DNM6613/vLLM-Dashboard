@@ -11,6 +11,7 @@ import unittest
 from unittest.mock import MagicMock, patch
 
 from backend.api import deployment as api_dep
+from backend.api import deployment_cache as dcd
 from backend.executor.remote.deployment_commands import (
     CUDA_REPO_VERSIONS_CMD,
     parse_cuda_repo_versions,
@@ -73,6 +74,21 @@ class _FakeExecutor:
         self.calls.append(command)
         return {"success": self.success, "stdout": self.stdout,
                 "stderr": "", "returncode": 0}
+
+
+def _reset_endpoint_caches() -> None:
+    """Reset BOTH cache layers between endpoint tests.
+
+    b7e648d added the api-layer response TTL cache (deployment_common.
+    _read_cache) on top of the service-layer probe cache (vp._cuda_cache /
+    _vllm_cache). The setUp that commit added only covered the service layer
+    in test_deployment_service.py — the /cuda result of one case then
+    polluted the next case's static-fallback assertion (audit 2026-11-04
+    D-04, the suite's standing red light)."""
+    vp.reset_caches()
+    with dcd._read_cache_lock:
+        dcd._read_cache.clear()
+        dcd._read_inflight.clear()
 
 
 class TestProbeCudaRepoVersions(unittest.TestCase):
@@ -199,10 +215,10 @@ class TestCudaEndpointVersions(unittest.TestCase):
     static list — never a broken endpoint."""
 
     def setUp(self):
-        vp.reset_caches()
+        _reset_endpoint_caches()
 
     def tearDown(self):
-        vp.reset_caches()
+        _reset_endpoint_caches()
 
     def _get_cuda(self, nvcc_stdout: str, repo_stdout: str) -> dict:
         from fastapi.testclient import TestClient
@@ -252,10 +268,10 @@ class TestCudaEndpointVersions(unittest.TestCase):
 
 class TestVllmEndpointVersions(unittest.TestCase):
     def setUp(self):
-        vp.reset_caches()
+        _reset_endpoint_caches()
 
     def tearDown(self):
-        vp.reset_caches()
+        _reset_endpoint_caches()
 
     def test_available_versions_and_latest(self):
         from fastapi.testclient import TestClient

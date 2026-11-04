@@ -38,8 +38,11 @@ fi
 echo -e "\n[3/5] 安装依赖..."
 source venv/bin/activate
 python -m pip install --upgrade pip
-pip install -r requirements.txt
-echo "  ✓ 依赖安装成功"
+# Audit 2026-11-04 D-32: locked + hash-verified install (Dockerfile/CI
+# posture) — the `>=`-floor requirements.txt let the native track drift
+# from the pinned container track.
+pip install --require-hashes -r requirements-lock.txt
+echo "  ✓ 依赖安装成功（lock + 哈希校验，与容器/CI 同轨）"
 
 echo -e "\n[4/5] 创建配置文件..."
 if [ ! -f ".env" ]; then

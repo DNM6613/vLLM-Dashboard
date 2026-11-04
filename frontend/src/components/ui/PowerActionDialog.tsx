@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Power, PowerOff, RefreshCcw, RefreshCw, RotateCw } from 'lucide-react';
+import { AlertCircle, Power, PowerOff, RefreshCcw, RefreshCw, RotateCw } from 'lucide-react';
 import { Modal } from './Modal';
 import { Button } from './Button';
 import { useI18n } from '../../i18n/context';
@@ -32,10 +32,13 @@ interface PowerActionDialogProps {
   /** Whether a BMC is configured. Without one the IPMI verbs (off/reset/
    *  cycle) are disabled and the SSH 'reboot' fallback row is added. */
   bmcConfigured?: boolean;
+  /** Audit 2026-11-04 D-19: error from a previous attempt — the dialog
+   *  stays open on failure so the user can retry or cancel. */
+  error?: string | null;
 }
 
 export function PowerActionDialog({
-  defaultAction = 'soft', onConfirm, onCancel, bmcConfigured = true,
+  defaultAction = 'soft', onConfirm, onCancel, bmcConfigured = true, error,
 }: PowerActionDialogProps) {
   const { t } = useI18n();
   const isDisabled = (a: PowerAction) => !bmcConfigured && IPMI_ONLY.includes(a);
@@ -53,6 +56,12 @@ export function PowerActionDialog({
 
   return (
     <Modal title={t('Power action?')} icon={<Power className="w-5 h-5" />} maxWidth="max-w-md" onClose={onCancel}>
+      {error && (
+        <div className="mb-3 flex items-center gap-2 text-xs text-danger" role="alert">
+          <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+          <span>{error}</span>
+        </div>
+      )}
       {!bmcConfigured && (
         <p className="text-xs text-warning mb-3">
           {t('Without a BMC there is no way to power the server back on remotely.')}

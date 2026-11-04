@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { isAuthRequired } from '../stores/auth';
 import { errMsgLocalized, invalidateModelFetch, useModelStore } from '../stores/model';
 import { useConsoleStore } from '../stores/console';
 import { ModelStatus } from '../types';
@@ -33,6 +34,10 @@ export function useModelManager({ startConsoleForModel, sshConnected, connectCon
   const [launchCommand, setLaunchCommand] = useState('');
   const [launchEnvVars, setLaunchEnvVars] = useState('');
   const [savingLaunchConfig, setSavingLaunchConfig] = useState(false);
+  // Audit 2026-11-04 D-21: a failed save used to be silent — the user
+  // believed the config was stored while the model kept running the old
+  // command. Shown through LaunchConfigModal's error prop (modal stays open).
+  const [launchConfigError, setLaunchConfigError] = useState<string | null>(null);
   const startingRef = useRef(false);
   const [starting, setStarting] = useState(false);
   const deletingRef = useRef(false);
@@ -48,6 +53,9 @@ export function useModelManager({ startConsoleForModel, sshConnected, connectCon
   useEffect(() => {
     if (!sshConnected) return;
     const interval = setInterval(() => {
+      // Audit 2026-11-04 D-26: while the API-key gate is up every fetch
+      // would just 401 again — skip the tick.
+      if (isAuthRequired()) return;
       fetchModels().catch(() => {});
     }, 15000);
     return () => clearInterval(interval);
@@ -138,21 +146,32 @@ export function useModelManager({ startConsoleForModel, sshConnected, connectCon
     setLaunchConfigModelId(modelId);
     setLaunchConfigModelName(modelName);
     setLaunchConfigModelPath(modelPath);
+    setLaunchConfigError(null);
     try {
       const result = await getLaunchConfig(modelId);
       setLaunchCommand(result.config?.start_command || '');
       setLaunchEnvVars(result.config?.env_vars || '');
       setShowLaunchConfigModal(true);
-    } catch {
+    } catch (error: unknown) {
+      // Audit 2026-11-04 D-22: a failed load used to be silent — the modal
+      // never opened and nothing was shown. Route the error through the
+      // existing ModelList banner (fed by the model store's error field).
+      useModelStore.setState({ error: errMsgLocalized(error) || t('Launch config unavailable') });
     }
-  }, [getLaunchConfig]);
+  }, [getLaunchConfig, t]);
 
   const handleSaveLaunchConfig = async () => {
     setSavingLaunchConfig(true);
+    setLaunchConfigError(null);
     try {
       await saveLaunchConfig(launchConfigModelId, { start_command: launchCommand, env_vars: launchEnvVars });
       setShowLaunchConfigModal(false);
-    } catch {
+    } catch (error: unknown) {
+      // Audit 2026-11-04 D-21: the failure used to be swallowed — the modal
+      // stayed open as if nothing happened. Keep it open and surface the
+      // error through the modal's error prop so the user sees the config
+      // was NOT saved.
+      setLaunchConfigError(t('Save failed: {msg}', { msg: errMsgLocalized(error) || t('unknown error') }));
     } finally { setSavingLaunchConfig(false); }
   };
 
@@ -278,8 +297,15 @@ export function useModelManager({ startConsoleForModel, sshConnected, connectCon
     const stopped = await doStopModel(req.stopId);
     if (stopped) {
       await doStartModel(req.modelId);
+    } else {
+      // Audit 2026-11-04 D-23: the stop failed — the start must not be
+      // skipped silently (the dialog is already closed). Say so through the
+      // existing ModelList banner.
+      useModelStore.setState({
+        error: t('Start not executed: {name} could not be stopped', { name: req.stopName }),
+      });
     }
-  }, [startRequest, doStopModel, doStartModel]);
+  }, [startRequest, doStopModel, doStartModel, t]);
 
   const cancelStart = useCallback(() => setStartRequest(null), []);
 
@@ -296,6 +322,7 @@ export function useModelManager({ startConsoleForModel, sshConnected, connectCon
     launchEnvVars,
     setLaunchEnvVars,
     savingLaunchConfig,
+    launchConfigError,
     handleRefresh,
     handleStartModel,
     handleStopModel,

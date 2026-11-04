@@ -2,6 +2,8 @@
 
 Split out of ``model_service.py`` (file-size gate). Shared state and patch
 hooks live on the ``model_service`` facade and are resolved through it.
+The stop-side helpers (stop-wait command / wait loop / env unset) live in
+``model_stop_ops.py`` (file-size gate) and are re-exported below.
 """
 
 from __future__ import annotations
@@ -10,16 +12,22 @@ import asyncio
 import logging
 import re
 import shlex
-import time
 
 from fastapi import HTTPException
 
 from ..config.model_launch_config import launch_config_manager, parse_env_vars
 from ..config.remote_client import config_manager
-from ..console.session_manager import console_session_manager
-from ..executor.remote.process_ops import _STOP_SELF_SENTINEL, _VLLM_MAIN_PATTERN, _ps_filter_self
 from ..schemas.model import ModelStatus
 from . import model_service as _ms
+from .model_stop_ops import (
+    _build_stop_wait_command as _build_stop_wait_command,
+)
+from .model_stop_ops import (
+    _unset_launch_env_vars as _unset_launch_env_vars,
+)
+from .model_stop_ops import (
+    _wait_for_remote_stop as _wait_for_remote_stop,
+)
 from .vllm_access_log import vllm_access_log
 
 logger = logging.getLogger(__name__)
@@ -76,81 +84,6 @@ def end_deployment_stop_window(model_ids: list[str]) -> None:
     start, so no transition is pending — a plain discard is safe."""
     for model_id in model_ids:
         _stopping_models.discard(model_id)
-
-
-def _build_stop_wait_command(model_path: str) -> str:
-    if not model_path:
-        return (
-            f"{_STOP_SELF_SENTINEL}=1; "
-            "gpu_pids=$(nvidia-smi --query-compute-apps=pid --format=csv,noheader 2>/dev/null); "
-            "vllm_gpu=''; "
-            "for pid in $gpu_pids; do "
-            "  if ps -p $pid -o cmd= 2>/dev/null | grep -qi 'vllm'; then "
-            "    vllm_gpu=\"$vllm_gpu $pid\"; "
-            "  fi; "
-            "done; "
-            f"main_pids=$({_ps_filter_self(_VLLM_MAIN_PATTERN)}); "
-            "if [ -z \"$vllm_gpu\" ] && [ -z \"$main_pids\" ]; then echo CLEAN; else echo BUSY; fi"
-        )
-    mp = shlex.quote(model_path)
-    return (
-        f"{_STOP_SELF_SENTINEL}=1; "
-        f"mp={mp}; "
-        f"main_pids=$(ps -eo pid=,args= 2>/dev/null | grep -v '{_STOP_SELF_SENTINEL}' | grep -F \"$mp\" | grep -i 'vllm' | awk '{{print $1}}'); "
-        "gpu_hit=''; "
-        "for gpid in $(nvidia-smi --query-compute-apps=pid --format=csv,noheader 2>/dev/null); do "
-        "  if ps -p $gpid -o args= 2>/dev/null | grep -Fq \"$mp\"; then gpu_hit=$gpid; fi; "
-        "done; "
-        # Audit 2026-10-22 REM-4: a leaked VLLM::Worker grandchild does not
-        # carry the model path in its cmdline, so the checks above would call
-        # the stop CLEAN while the worker still holds the GPU. The platform
-        # runs a single current model, so any live VLLM::Worker means this
-        # stop is not finished. The probe chain's own cmdlines carry the
-        # sentinel and are filtered by grep -v (same trick as main_pids).
-        f"worker_cnt=$(ps -eo cmd= 2>/dev/null | grep -v '{_STOP_SELF_SENTINEL}' | grep -cE '{_STOP_SELF_SENTINEL}|VLLM::Worker'); "
-        "if [ -z \"$main_pids\" ] && [ -z \"$gpu_hit\" ] && [ \"${worker_cnt:-0}\" = 0 ]; then echo CLEAN; else echo BUSY; fi"
-    )
-
-
-async def _wait_for_remote_stop(executor, max_wait: int = 8, model_path: str = "") -> bool:
-    # Wall-clock deadline: SSH round-trips are not instantaneous, so counting
-    # logical iterations let the real wait exceed max_wait. Check first (the
-    # stop command already ran), then poll every second until the deadline.
-    deadline = time.monotonic() + max_wait
-    cmd = _build_stop_wait_command(model_path)
-    while True:
-        check = await asyncio.to_thread(executor.execute, cmd)
-        if check["success"] and "CLEAN" in check["stdout"]:
-            return True
-        if time.monotonic() >= deadline:
-            return False
-        await asyncio.sleep(1)
-
-
-async def _unset_launch_env_vars(model_id: str) -> None:
-    """Unset the environment variables declared in the model's launch config in the
-    persistent console PTY — the same shell where the start command's `export`s live."""
-    config = launch_config_manager.load_config(model_id)
-    if not config:
-        return
-    try:
-        parsed_env = parse_env_vars(config.get("env_vars", ""))
-    except ValueError as e:
-        logger.warning(f"Failed to parse launch env vars for unset (model {model_id}): {e}")
-        return
-    keys = [k for k, _v in parsed_env]
-    if not keys:
-        return
-    session = await asyncio.to_thread(
-        console_session_manager.get_session, config_manager.get_config()
-    )
-    if session is None:
-        return
-    cmd = "unset " + " ".join(keys) + "\n"
-    if session.send_command(cmd):
-        logger.info(f"Unset {len(keys)} launch env var(s) in console session for model {model_id}")
-    else:
-        logger.warning(f"Failed to send unset command to console session for model {model_id}")
 
 
 async def _verify_start_probe(model_id: str, api_host: str, api_port: int) -> None:
@@ -221,6 +154,34 @@ async def _start_model(model_id: str) -> dict:
             status_code=503,
             detail=f"AI server unreachable via SSH — model start requires SSH ({ssh.get('error', 'unknown error')})"
         )
+
+    # audit 2026-11-04 D-11 (F-ARCH-06): the SSH probe above can take up to
+    # SSH_CMD_TIMEOUT*4 (~40s). During that window the model's status can
+    # change under us — a sync tick flips it RUNNING on positive process
+    # evidence, the user then clicks stop (stop_model runs without the
+    # start lock; the status stays RUNNING/LOADING until its kill is
+    # verified), or a deployment stop window flips it STOPPED while setting
+    # the stop flag. Without this re-check the transition below would move
+    # the just-stopped model to LOADING and re-issue the start command,
+    # silently undoing the user's explicit stop. Re-apply the entry
+    # predicate from the top of this function (not RUNNING/LOADING — the
+    # model may legitimately still be STOPPED/FAILED/DOWNLOADED, all valid
+    # start sources here) and refuse while a stop is in flight. There is no
+    # await between this check and the LOADING transition below, so the
+    # two cannot be interleaved.
+    model = _ms.state_machine.get_model(model_id)
+    if not model:
+        raise HTTPException(status_code=404, detail="Model not found")
+    if model.status in (ModelStatus.RUNNING, ModelStatus.LOADING):
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                f"Model status changed to {model.status.value} during the "
+                f"SSH connectivity probe — start aborted"))
+    if is_stopping(model_id):
+        raise HTTPException(
+            status_code=409,
+            detail="Model is being stopped — start aborted")
 
     config = launch_config_manager.load_config(model_id)
     if not config or not config.get("start_command"):

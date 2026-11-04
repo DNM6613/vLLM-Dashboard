@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import base64
+import contextlib
+import hashlib
 import os
 import re
 import shutil
@@ -26,6 +29,55 @@ API_KEY = os.environ.get("DEPLOY_API_KEY", "")
 # the health probes read via $(sed ...) — the key itself never appears
 # in a remote command line or the container's env.
 KEY_FILE = os.environ.get("DEPLOY_KEY_FILE", f"/home/{USER}/.vdb_deploy_api_key")
+
+
+def _validate_env_inputs() -> None:
+    """Audit 2026-11-04 D-39: fail-fast strict validation of every env
+    input at module load. Before this, a value with a space / quote / `;`
+    flowed straight into an unquoted remote docker/shell command string
+    (self-injection surface), and a one-line typo built a garbled remote
+    command with confusing failures. The threat boundary is the local
+    operator's env (not externally reachable) — this is defense-in-depth,
+    but invalid input must abort with the field name, not proceed.
+    """
+    errors = []
+
+    def check(name: str, value: str, pattern: str,
+              extra=None) -> None:
+        if value and (
+                not re.fullmatch(pattern, value)
+                or (extra is not None and not extra(value))):
+            errors.append(name)
+
+    check("DEPLOY_TARGET", SERVER, r"[A-Za-z0-9.\-]+")
+    check("DEPLOY_USER", USER, r"[A-Za-z0-9._\-]+")
+    check("DEPLOY_CONTAINER", CONTAINER, r"[A-Za-z0-9][A-Za-z0-9.\-]*")
+    check("DEPLOY_API_PORT", API_PORT, r"[0-9]+",
+          lambda v: 1 <= int(v) <= 65535)
+    # Absolute target-host paths, no spaces / shell metacharacters.
+    # DATA_VOL additionally carries the host:container mount separator.
+    check("DEPLOY_DATA_VOL", DATA_VOL, r"/[\w./:\-]+")
+    check("DEPLOY_BUILD_DIR", BUILD_DIR, r"/[\w./\-]+")
+    check("DEPLOY_TAR_REMOTE", TAR_REMOTE, r"/[\w./\-]+")
+    check("DEPLOY_KEY_FILE", KEY_FILE, r"/[\w./\-]+")
+    # The key lands in a 0600 env-file AND is resolved into a remote
+    # wget --header command — whitespace / quotes / $( ) would break or
+    # inject. Restrict to URL-safe token chars (+ dot / tilde / plus).
+    check("DEPLOY_API_KEY", API_KEY, r"[A-Za-z0-9._~+\-]+")
+    check("DEPLOY_HEALTH_ATTEMPTS",
+          os.environ.get("DEPLOY_HEALTH_ATTEMPTS", "6"), r"[0-9]+")
+    check("DEPLOY_HEALTH_INTERVAL",
+          os.environ.get("DEPLOY_HEALTH_INTERVAL", "5"), r"[0-9]+")
+    if errors:
+        print("ENV_INVALID — refusing to deploy (audit 2026-11-04 D-39):")
+        for name in errors:
+            print(f"  {name}={os.environ.get(name, '')!r} fails the format "
+                  "check (no whitespace or shell metacharacters; "
+                  "DEPLOY_API_PORT must be 1-65535)")
+        sys.exit(1)
+
+
+_validate_env_inputs()
 
 
 def _key_header_arg() -> str:
@@ -70,8 +122,9 @@ def _api_get_cmd(path: str) -> str:
 # run. Two concurrent runs share the build dir / tar name / container,
 # and a same-second tag let one run's rollback clobber the other's image;
 # the lock makes the second process fail fast instead of corrupting
-# state. The tag format stays vYYYYMMDD-HHMMSS — the lock already excludes
-# the race a PID suffix would only paper over.
+# state. The tag embeds the wall clock (v{git-short-hash}-YYYYMMDD-HHMMSS,
+# audit 2026-11-04 D-06) so same-second tags stay distinct — the lock
+# already excludes the race a PID suffix would only paper over.
 _deploy_lock_fh = None
 
 def _acquire_deploy_lock() -> None:
@@ -107,11 +160,115 @@ def local_version() -> str:
         m = re.search(r'__version__\s*=\s*"([^"]+)"', f.read())
     return m.group(1) if m else "?"
 
+def _known_hosts_path() -> str:
+    # The SAME file the backend executor verifies against
+    # (backend/executor/remote/ssh.py, data/ssh_known_hosts) — one
+    # TOFU'd fleet, not two. This script is standalone and does not
+    # import backend (audit 2026-11-04 D-07).
+    return os.path.join(REPO_ROOT, "data", "ssh_known_hosts")
+
+
+def _host_key_fingerprint(key) -> str:
+    """``SHA256:<base64>`` fingerprint of a paramiko PKey — the same
+    format ``ssh-keygen -lf`` prints, so an operator can compare it
+    out-of-band (audit 2026-11-04 D-07 TOFU)."""
+    digest = hashlib.sha256(key.asbytes()).digest()
+    return "SHA256:" + base64.b64encode(digest).decode("ascii")
+
+
+class _DeployHostKeyPolicy(paramiko.MissingHostKeyPolicy):
+    """Missing-host-key policy for the deploy channel — audit 2026-11-04
+    D-07 replaces AutoAddPolicy (the first connect accepted ANY host key
+    and wrote it nowhere: an in-LAN MITM got RCE on the target + the
+    full source tree over SFTP).
+
+    strict: the key must already be in the shared known_hosts file.
+           A CHANGED key raises BadHostKeyException inside paramiko
+           before this method runs; this method is reached only for
+           UNKNOWN keys and always refuses.
+    tofu:  first deploy — persist the presented key to the shared file
+           and print its fingerprint for manual out-of-band
+           verification. Only installed when the operator explicitly
+           set DEPLOY_SSH_TRUST_FIRST=1."""
+
+    def __init__(self, mode: str, kh_path: str) -> None:
+        self._mode = mode
+        self._kh_path = kh_path
+
+    def check_host_key(self, hostname, key) -> None:
+        fp = _host_key_fingerprint(key)
+        if self._mode == "strict":
+            raise paramiko.SSHException(
+                f"Unknown host key for {hostname}: {fp} — refusing to connect. "
+                "Possible MITM, or the target was re-imaged (new sshd host key). "
+                f"Verify the fingerprint out-of-band, then update {self._kh_path} "
+                "(SSH known_hosts format) and retry.")
+        # tofu
+        try:
+            os.makedirs(os.path.dirname(self._kh_path), exist_ok=True)
+            hk = paramiko.hostkeys.HostKeys()
+            # paramiko >= 5 signature: add(hostname, keytype, key) — same
+            # call shape the backend executor uses (ssh.py missing_host_key).
+            hk.add(hostname, key.get_name(), key)
+            hk.save(self._kh_path)
+            with contextlib.suppress(OSError):
+                os.chmod(self._kh_path, 0o600)  # best effort (Windows)
+        except OSError as e:
+            raise paramiko.SSHException(
+                f"TOFU: host key of {hostname} accepted but NOT persisted to "
+                f"{self._kh_path} ({e}) — the next deploy will treat this as "
+                "first contact again")
+        print(f"  WARNING: first contact — host key of {hostname} ACCEPTED (TOFU, DEPLOY_SSH_TRUST_FIRST=1)")
+        print(f"  WARNING: {fp}")
+        print(f"  WARNING: persisted to {self._kh_path} — verify this fingerprint out-of-band NOW")
+
+
 def connect(password: str) -> paramiko.SSHClient:
+    # Audit 2026-11-04 D-07: strict host-key verification on the
+    # highest-privilege channel in the system (was AutoAddPolicy).
+    #   known_hosts present + non-empty -> strict (RejectPolicy): the
+    #   key must already be known; unknown/changed keys abort.
+    #   known_hosts missing/empty (first deploy) -> TOFU: the presented
+    #   key is accepted + persisted ONLY when DEPLOY_SSH_TRUST_FIRST=1,
+    #   with its fingerprint printed for manual verification.
+    # Password auth is unchanged (key auth is a mid-term item, F-OPS-04).
+    kh_path = _known_hosts_path()
+    have_keys = os.path.isfile(kh_path) and os.path.getsize(kh_path) > 0
     c = paramiko.SSHClient()
-    # Trusted internal dev server.
-    c.set_missing_host_key_policy(paramiko.AutoAddPolicy())  # noqa: S507
-    c.connect(SERVER, username=USER, password=password, timeout=15)
+    if have_keys:
+        try:
+            c.load_host_keys(kh_path)
+        # paramiko 5.x: InvalidHostKey is a plain Exception (NOT an
+        # SSHException subclass) — a corrupt file must fail closed, not
+        # leak out of connect().
+        except (paramiko.SSHException, paramiko.hostkeys.InvalidHostKey) as e:
+            print(f"ERROR: cannot parse {kh_path}: {e} — refusing to deploy with a corrupt known_hosts file.")
+            sys.exit(1)
+        c.set_missing_host_key_policy(_DeployHostKeyPolicy("strict", kh_path))
+    elif os.environ.get("DEPLOY_SSH_TRUST_FIRST") == "1":
+        c.set_missing_host_key_policy(_DeployHostKeyPolicy("tofu", kh_path))
+        print(f"  WARNING: {kh_path} is missing/empty (first deploy) — TOFU mode (DEPLOY_SSH_TRUST_FIRST=1):")
+        print(f"  WARNING: the host key presented by {SERVER} will be accepted and persisted. Verify the printed")
+        print("  WARNING: fingerprint out-of-band (e.g. on the console of the target) immediately.")
+    else:
+        print("ERROR: first contact with the deploy target — refusing to accept the host key silently (audit 2026-11-04 D-07).")
+        print(f"  known_hosts file: {kh_path} (missing or empty)")
+        print("  Options:")
+        print("   1) obtain the real host-key fingerprint out-of-band (target console / known-good copy),")
+        print(f"      add the verified line to {kh_path} (SSH known_hosts format), then rerun; or")
+        print("   2) set DEPLOY_SSH_TRUST_FIRST=1 for this run to accept + persist the presented key (TOFU).")
+        sys.exit(1)
+    try:
+        c.connect(SERVER, username=USER, password=password, timeout=15)
+    except paramiko.BadHostKeyException as e:
+        print(f"HOST_KEY_CHANGED: {SERVER} presented a host key that differs from {kh_path}:")
+        print(f"  {e}")
+        print("  Possible MITM, or the target was re-imaged (e.g. .9 reinstall). Verify the new key out-of-band")
+        print(f"  BEFORE updating {kh_path} — never trust a changed key silently.")
+        sys.exit(1)
+    except paramiko.SSHException as e:
+        print(f"CONNECT_FAILED: {e}")
+        sys.exit(1)
     return c
 
 def remote(c: paramiko.SSHClient, cmd: str, timeout: int = 120) -> tuple[int, str, str]:
@@ -165,6 +322,88 @@ def _untracked_ship_files() -> list[str]:
     if r.returncode != 0:
         return []
     return [p for p in r.stdout.decode("utf-8", "replace").split("\0") if p]
+
+
+def _git_short_head() -> str | None:
+    """Short ``git rev-parse --short HEAD`` of REPO_ROOT, or None when the
+    tree is not a git checkout / git is unavailable. Audit 2026-11-04
+    D-06: the image tag must carry the git ref so a production image is
+    reproducible from the repo (a pure wall-clock tag was not)."""
+    if not os.path.isdir(os.path.join(REPO_ROOT, ".git")):
+        return None
+    git = shutil.which("git")
+    if not git:
+        return None
+    try:
+        r = subprocess.run([git, "rev-parse", "--short", "HEAD"],
+                           cwd=REPO_ROOT, capture_output=True)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if r.returncode != 0:
+        return None
+    out = r.stdout.decode("utf-8", "replace").strip()
+    return out or None
+
+
+def _uncommitted_ship_changes(git: str) -> list[str] | None:
+    """``git status --porcelain`` lines under the paths build_tar ships
+    (SHIP_FILES + SHIP_DIRS). Audit 2026-11-04 D-06: the tar ships
+    WORKTREE content, so any uncommitted change under those paths makes
+    the deployed image differ from what a subsequent ``git push`` would
+    publish. Returns [] for a clean worktree, None when git itself
+    failed (the caller must refuse the push rather than guess)."""
+    try:
+        r = subprocess.run([git, "status", "--porcelain", "--",
+                            *(SHIP_FILES + SHIP_DIRS)],
+                           cwd=REPO_ROOT, capture_output=True)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if r.returncode != 0:
+        return None
+    return [ln for ln in r.stdout.decode("utf-8", "replace").splitlines()
+            if ln.strip()]
+
+
+# Audit 2026-11-04 D-16: the 300-line file-size gate (facade + re-export
+# splits keep every backend module splittable). Pure-Python equivalent of
+#   find backend -name '*.py' | xargs wc -l | awk '$1>300{exit 1}'
+# (the awk one-liner is not portable to Windows).
+LINE_GATE_MAX = 300
+
+
+def check_line_gate() -> None:
+    """Refuse to ship/push any backend file longer than LINE_GATE_MAX lines.
+
+    LOCAL preflight (no SSH involved): the gate blocks the deploy before
+    the tar is even built and the push before the repo is published, so an
+    over-limit file can never land in an image or the remote branch."""
+    offenders = []
+    for root, _dirs, files in os.walk(os.path.join(REPO_ROOT, "backend")):
+        for name in files:
+            if not name.endswith(".py"):
+                continue
+            try:
+                with open(os.path.join(root, name),
+                          encoding="utf-8", errors="replace") as f:
+                    n = sum(1 for _ in f)
+            except OSError:
+                continue
+            if n > LINE_GATE_MAX:
+                offenders.append((os.path.relpath(os.path.join(root, name), REPO_ROOT), n))
+    if offenders:
+        for path, n in sorted(offenders):
+            print(f"      [FAIL] {path} is {n} lines (limit {LINE_GATE_MAX})")
+        print("LINE_GATE_FAILED — split the offenders (facade + re-export) and retry")
+        sys.exit(1)
+    print(f"      [OK] line gate: every backend .py file <= {LINE_GATE_MAX} lines")
+
+
+def _sha256_file(path: str) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
 
 
 def build_tar(path: str) -> None:
@@ -289,7 +528,21 @@ def _roll_back(c: paramiko.SSHClient, old_image: str, api_key_arg: str) -> None:
     sys.exit(1)
 
 def deploy(c: paramiko.SSHClient) -> None:
-    tag = time.strftime("v%Y%m%d-%H%M%S")
+    # Audit 2026-11-04 D-16: the 300-line file-size gate is a local
+    # preflight — an over-limit backend file must not even be shipped.
+    check_line_gate()
+    # Audit 2026-11-04 D-06: tag = v{git-short-hash}-{wall clock}. The
+    # git ref makes the deployed content reproducible from the repo; the
+    # wall clock stays as a secondary label so two deploys of the SAME
+    # commit still yield distinct image names (the rollback path relies
+    # on the previous tag pointing at a truly previous image — see E-8
+    # above). Non-git checkouts keep the legacy pure wall-clock tag.
+    short = _git_short_head()
+    if short:
+        tag = f"v{short}-{time.strftime('%Y%m%d-%H%M%S')}"
+    else:
+        tag = time.strftime("v%Y%m%d-%H%M%S")
+        print("      [WARN] not a git checkout (or git unavailable) — image tag carries no git ref; this deploy is NOT reproducible from the repo")
     image = f"vllm-dashboard:{tag}"
     try:
         _run_deploy(c, image)
@@ -306,6 +559,13 @@ def deploy(c: paramiko.SSHClient) -> None:
             print(f"      WARNING: could not remove local {TAR_LOCAL}: {e}")
         try:
             remote(c, f"rm -rf {TAR_REMOTE} {BUILD_DIR}", timeout=60)
+            # Audit 2026-11-04 D-38: the 0600 API-key file used to persist
+            # on the target FOREVER (re-written on every probe/deploy, never
+            # deleted) — a standing plaintext credential readable by any
+            # local escalation. Safe to delete at every terminal path: the
+            # running container captured the key at docker run (--env-file
+            # is read once at start); the next probe/verify re-lands it.
+            remote(c, f"rm -f {KEY_FILE}", timeout=30)
         except Exception as e:
             print(f"      WARNING: could not clean remote artifacts: {e}")
 
@@ -316,14 +576,39 @@ def _run_deploy(c: paramiko.SSHClient, image: str) -> None:
     print(f"      tar size = {os.path.getsize(TAR_LOCAL) // 1024} KB")
 
     print("[2/5] SFTP upload ...")
+    # Audit 2026-11-04 D-33: hash the tar BEFORE uploading — a truncated
+    # SFTP transfer used to slide silently into docker build (empty or
+    # partial build dir -> a confusing BUILD FAILED minutes later, or a
+    # broken image). Size + sha256 are verified on both ends.
+    tar_sha = _sha256_file(TAR_LOCAL)
+    local_size = os.path.getsize(TAR_LOCAL)
     sftp = c.open_sftp()
     sftp.put(TAR_LOCAL, TAR_REMOTE)
+    uploaded = sftp.stat(TAR_REMOTE).st_size
     sftp.close()
+    if uploaded != local_size:
+        print(f"TAR_UPLOAD_MISMATCH — local {local_size}B vs remote {uploaded}B; aborting before build")
+        sys.exit(1)
+    _, o, _ = remote(c, f"sha256sum {TAR_REMOTE} | awk '{{print $1}}'")
+    if o.strip() != tar_sha:
+        print(f"TAR_HASH_MISMATCH — local {tar_sha} vs remote {o.strip()}; aborting before build")
+        sys.exit(1)
+    print(f"      upload verified: sha256 {tar_sha[:16]}… ({local_size // 1024} KB)")
 
     print("[3/5] Extract + docker build on server (this takes a few minutes) ...")
-    remote_with_rc(c, f"rm -rf {BUILD_DIR} && mkdir -p {BUILD_DIR} && "
-                      f"tar xzf {TAR_REMOTE} -C {BUILD_DIR}", timeout=180)
-    rc, o, e = remote_with_rc(c, f"cd {BUILD_DIR} && docker build -t {image} .", timeout=1200)
+    rc, _, _ = remote_with_rc(c, f"rm -rf {BUILD_DIR} && mkdir -p {BUILD_DIR} && "
+                                 f"tar xzf {TAR_REMOTE} -C {BUILD_DIR}", timeout=180)
+    # Audit 2026-11-04 D-33: a failed extraction (disk full, corrupt tar)
+    # used to be ignored and the build ran against an empty/partial tree.
+    if rc != 0:
+        print("EXTRACT FAILED (rc!=0) — remote tar/disk problem; the build is not attempted")
+        sys.exit(1)
+    # Audit 2026-11-04 D-41: the tar's sha256 becomes the image's build
+    # fingerprint (vite define bakes it into the bundle; the runtime stage
+    # carries it in the image env for verify to read back).
+    rc, o, e = remote_with_rc(
+        c, f"cd {BUILD_DIR} && docker build -t {image} "
+           f"--build-arg VDB_BUILD_HASH={tar_sha} .", timeout=1200)
     if rc != 0:
         print(f"BUILD FAILED (rc={rc})")
         sys.exit(1)
@@ -332,6 +617,24 @@ def _run_deploy(c: paramiko.SSHClient, image: str) -> None:
     print("[4/5] stop/rm old container + run new ...")
     host_data_dir = DATA_VOL.split(":")[0]
     remote(c, f"mkdir -p {host_data_dir}")
+    # Audit 2026-11-04 D-43: the container writes /app/data as appuser —
+    # uid 1000 (Dockerfile `useradd appuser` is the first regular user in
+    # python:3.12-slim). A host dir owned by a DIFFERENT uid makes the
+    # volume read-only for the container: /health degrades (a fresh deploy
+    # is then refused by the health gate), or an existing panel silently
+    # loses every state write after a host-side ownership change.
+    APPUSER_UID = 1000
+    rc, o, _ = remote(c, f"stat -c %u {host_data_dir}")
+    dir_uid = o.strip()
+    if dir_uid and dir_uid != str(APPUSER_UID):
+        print(f"      data dir uid {dir_uid} != appuser uid {APPUSER_UID} — attempting chown ...")
+        rc2, _, e2 = remote(c, f"chown {APPUSER_UID}:{APPUSER_UID} {host_data_dir}")
+        if rc2 != 0:
+            print(f"DATA_UID_MISMATCH — {host_data_dir} is owned by uid {dir_uid} and chown failed "
+                  f"({e2.strip()[:200] or 'rc=' + str(rc2)}) — the container (uid {APPUSER_UID}) cannot "
+                  "write its data volume; fix ownership manually and redeploy")
+            sys.exit(1)
+        print(f"      chowned {host_data_dir} to {APPUSER_UID}:{APPUSER_UID}")
     # Audit 2026-10-22 INF-2 (user ruling): remember the image currently
     # running so a failed health gate can roll back to it automatically.
     rc, o, e = remote(c, f"docker inspect --format '{{{{.Image}}}}' {CONTAINER} 2>/dev/null")
@@ -349,6 +652,13 @@ def _run_deploy(c: paramiko.SSHClient, image: str) -> None:
     api_key_arg = f"--env-file {KEY_FILE} " if API_KEY else ""
     if not API_KEY:
         print("      WARNING: DEPLOY_API_KEY not set — the container will run WITHOUT an API key (auth open)")
+        # audit 2026-11-04 D-34: open auth now requires EXPLICIT confirmation.
+        # This tool does not itself start the dashboard (docker does), so it
+        # only advises here: the container on the target must carry the confirm
+        # var to start keyless, otherwise backend/main.py refuses to start.
+        # Deliberately NOT injecting the env into run_container_cmd — keep the
+        # deploy chain unchanged (user ruling: advise, don't over-engineer).
+        print("      NOTE: to start keyless, set DEPLOY_ALLOW_OPEN_AUTH=1 on the target — otherwise the container refuses to start (audit 2026-11-04 D-34)")
     _stop_and_remove(c)
     try:
         rc, o, e = remote(c, run_container_cmd(image, api_key_arg), timeout=90)
@@ -377,6 +687,7 @@ def _run_deploy(c: paramiko.SSHClient, image: str) -> None:
         print(f"HEALTH GATE INTERRUPTED ({type(ex).__name__}: {ex})")
         healthy = False
     if healthy:
+        sync_health_watch(c)
         print(f"DEPLOY_OK {image}")
         return
 
@@ -392,6 +703,41 @@ def _run_deploy(c: paramiko.SSHClient, image: str) -> None:
     print("DEPLOY_FAILED (never became healthy, no previous image to roll back to)")
     sys.exit(1)
 
+def sync_health_watch(c: paramiko.SSHClient) -> None:
+    """Audit 2026-11-04 D-42: ship the health watcher through the deploy
+    chain. The on-host copy was a MANUAL install (2026-10-20) and could
+    drift from the repo — the new consecutive-failure escalation logic
+    would never reach a host that was not re-installed by hand. Upload +
+    sha256 verify; the crontab is ADVISORY only (never modified silently).
+    """
+    local = os.path.join(REPO_ROOT, "tools", "health_watch.sh")
+    if not os.path.isfile(local):
+        return
+    sha = _sha256_file(local)
+    remote_path = f"/home/{USER}/bin/vdb-health-watch.sh"
+    rc, _, _ = remote(c, f"mkdir -p /home/{USER}/bin")
+    if rc != 0:
+        print("      WARNING: could not create the watcher dir — watcher sync skipped")
+        return
+    sftp = c.open_sftp()
+    try:
+        sftp.put(local, remote_path)
+        sftp.chmod(remote_path, 0o755)
+    finally:
+        sftp.close()
+    _, o, _ = remote(c, f"sha256sum {remote_path} | awk '{{print $1}}'")
+    if o.strip() != sha:
+        print(f"      WARNING: watcher sha mismatch after sync (local {sha[:12]}… vs remote {o.strip()[:12]}…) — fix manually")
+        return
+    _, o, _ = remote(c, "crontab -l 2>/dev/null | grep -F vdb-health-watch.sh")
+    if o.strip():
+        print(f"      health watcher synced + verified ({remote_path}, crontab entry present)")
+    else:
+        print(f"      health watcher synced + verified ({remote_path})")
+        print("      NOTE: no crontab entry found — install (keep the log redirect):")
+        print(f"        (crontab -l 2>/dev/null; echo '* * * * * {remote_path} >> /home/{USER}/.vdb-health-watch.log 2>&1') | crontab -")
+
+
 def verify(c: paramiko.SSHClient) -> None:
     # Audit 2026-10-23 C-2: probes [2/7] and [3/7] resolve the key from the
     # 0600 file — land a fresh one first (idempotent SFTP overwrite).
@@ -400,7 +746,11 @@ def verify(c: paramiko.SSHClient) -> None:
 
     print("=== [1/7] container ===")
     fmt = "'{{.Names}} | {{.Image}} | {{.Status}}'"
-    _, o, _ = remote(c, f"docker ps --filter name={CONTAINER} --format {fmt}")
+    # Audit 2026-11-04 D-41: ANCHORED name match — the unanchored substring
+    # filter would report a container like `vllm-dashboard-backup` as the
+    # dashboard (stop/rm already anchors with name=^...$; verify must use
+    # the same semantic).
+    _, o, _ = remote(c, f"docker ps --filter name=^{CONTAINER}$ --format {fmt}")
     print(o.strip() or "(empty)")
 
     print("=== [2/7] /health + version match ===")
@@ -447,12 +797,26 @@ def verify(c: paramiko.SSHClient) -> None:
         print(f"  FAIL: unexpected status {status or '(none)'}")
 
     print("=== [4/7] bundle marker ===")
-    _, o, _ = remote(c, f"docker exec {CONTAINER} sh -c "
-                        "\"grep -rl 'Server Config' /app/static/assets/ 2>/dev/null | head -1\"")
-    print(o.strip() or "(none)")
-    if not o.strip():
+    # Audit 2026-11-04 D-41: the fingerprint used to be the i18n string
+    # 'Server Config' — one rename in the high-churn i18n layer would have
+    # failed EVERY verify forever (false failure, wrong diagnosis). Now the
+    # image carries its own build hash (VDB_BUILD_HASH env, baked into the
+    # bundle by vite define) and the deployed bundle must contain it.
+    _, o, _ = remote(c, f"docker inspect --format '{{{{.Config.Env}}}}' {CONTAINER} 2>/dev/null "
+                       f"| tr ' ' '\\n' | grep '^VDB_BUILD_HASH=' | cut -d= -f2-")
+    build_hash = o.strip()
+    if not build_hash:
         ok = False
-        print("  FAIL: bundle marker missing")
+        print("  FAIL: image carries no VDB_BUILD_HASH (image predates the D-41 fingerprint)")
+    else:
+        _, o, _ = remote(c, f"docker exec {CONTAINER} sh -c "
+                            f"\"grep -rlF '{build_hash}' /app/static/assets/ 2>/dev/null | head -1\"")
+        print(o.strip() or "(none)")
+        if not o.strip():
+            ok = False
+            print(f"  FAIL: bundle does not contain build hash {build_hash[:16]}…")
+        else:
+            print(f"  OK: bundle carries build hash {build_hash[:16]}…")
 
     print("=== [5/7] model status (report only) ===")
     _, o, _ = remote(c, _api_get_cmd("/api/v1/models"))
@@ -463,17 +827,54 @@ def verify(c: paramiko.SSHClient) -> None:
     print(o.strip() or "(empty)")
 
     print("=== [7/7] log error count ===")
-    _, o, _ = remote(c, f"docker logs {CONTAINER} 2>&1 | grep -icE 'traceback|error'")
-    print(o.strip())
+    # Audit 2026-11-04 D-41: a traceback in the new container's logs is a
+    # HARD verify failure (before: counted and printed, VERIFY_OK anyway —
+    # the exact 'silently failed' failure mode the 11-03 incident exposed).
+    # Plain 'error' lines stay report-only (false-positive friendly).
+    _, o, _ = remote(c, f"docker logs {CONTAINER} 2>&1 | grep -ic 'traceback'")
+    tb = o.strip()
+    _, o, _ = remote(c, f"docker logs {CONTAINER} 2>&1 | grep -ic 'error'")
+    er = o.strip()
+    print(f"  traceback={tb or 0} error={er or 0}")
+    if tb and int(tb) > 0:
+        ok = False
+        print("  FAIL: traceback present in container logs")
+    elif er and int(er) > 0:
+        print("  NOTE: 'error' lines present (report-only by audit ruling)")
 
     print("VERIFY_OK" if ok else "VERIFY_FAILED")
     sys.exit(0 if ok else 1)
 
 def push() -> None:
+    # Audit 2026-11-04 D-16: same gate as deploy — the published content
+    # must pass the file-size limit too.
+    check_line_gate()
     git = shutil.which("git")
     if not git:
         print("PUSH_FAILED (git not found on PATH)")
         sys.exit(1)
+    # Audit 2026-11-04 D-06: assert the worktree matches HEAD under the
+    # paths build_tar ships (SHIP_FILES + SHIP_DIRS) BEFORE pushing —
+    # the deploy ships worktree content, so uncommitted changes under
+    # those paths would make the pushed content differ from the
+    # deployed one. Non-git checkouts keep the legacy warn-and-continue
+    # behavior.
+    if os.path.isdir(os.path.join(REPO_ROOT, ".git")):
+        dirty = _uncommitted_ship_changes(git)
+        if dirty is None:
+            print("PUSH_FAILED (git status failed — cannot verify the worktree is clean; refusing to push)")
+            sys.exit(1)
+        if dirty:
+            for ln in dirty:
+                print(f"      [FAIL] uncommitted change under shipped paths: {ln}")
+            print("      the deployed content (worktree) differs from what this push would publish.")
+            print("      commit first (git add + git commit), then run push again — keep the pushed")
+            print("      content identical to the deployed content (audit 2026-11-04 D-06).")
+            print("PUSH_FAILED (uncommitted changes under shipped paths)")
+            sys.exit(1)
+        print("      [OK] worktree clean under shipped paths — pushed == deployed")
+    else:
+        print("      [WARN] not a git checkout — cannot verify pushed == deployed; pushing anyway (legacy non-git behavior)")
     # Audit 2026-10-22 INF-7: Gitea is the default remote (user ruling
     # 2026-09-10); pushing to "origin" (GitHub) is on-request only.
     print("git push gitea master ...")
@@ -497,7 +898,15 @@ def main() -> None:
         sys.exit(1)
     password = os.environ.get("SERVER_PASS", "")
     if not password:
-        print("ERROR: SERVER_PASS 环境变量未设置（set SERVER_PASS=<密码>& python ...）")
+        # Audit 2026-11-04 D-38: do NOT document the `set SERVER_PASS=x &`
+        # inline pattern — the password then sits on a cmd.exe process
+        # command line that other local users can read (WMI /
+        # Get-CimInstance Win32_Process) for the whole deploy window, and
+        # bash `export SERVER_PASS=x` lands it in shell history.
+        print("ERROR: SERVER_PASS 环境变量未设置。")
+        print("  从安全终端/密钥管理器注入，不要内联到可见命令行（会留在进程命令行/shell history 里）：")
+        print("    PowerShell:  $env:SERVER_PASS='<密码>' ; python tools/server_deploy.py deploy")
+        print("    bash:        read -rs SERVER_PASS; export SERVER_PASS; python tools/server_deploy.py deploy")
         sys.exit(1)
     _acquire_deploy_lock()
     c = connect(password)

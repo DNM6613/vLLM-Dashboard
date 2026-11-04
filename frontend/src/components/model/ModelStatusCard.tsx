@@ -1,9 +1,10 @@
 import { memo, useState } from 'react';
-import { Activity, ChevronDown } from 'lucide-react';
+import { Activity, AlertCircle, ChevronDown } from 'lucide-react';
 import { fmtInt, fmtNum, fmtPct } from '../../utils/format';
 import { useI18n } from '../../i18n/context';
 import { useModelStatusStore } from '../../stores/modelStatus';
 import { AnimatedNumber } from '../ui/AnimatedNumber';
+import { Button } from '../ui/Button';
 
 interface StatProps {
   label: string;
@@ -65,11 +66,18 @@ function Stat({ label, num, num2, allowPartial = false, zeroMissingNum = false, 
 
 export const ModelStatusCard = memo(function ModelStatusCard() {
   const model = useModelStatusStore(s => s.model);
+  const statusError = useModelStatusStore(s => s.error);
+  const fetchModelStatus = useModelStatusStore(s => s.fetchModelStatus);
   const { t } = useI18n();
 
   const [open, setOpen] = useState(false);
 
-  const loading = model === null;
+  // Audit 2026-11-04 D-25: `model === null` alone used to mean "loading"
+  // forever after a failed first fetch (low reachability). With a recorded
+  // error the card shows it plus a retry instead; the 5s poll retries
+  // automatically and clears the state once it answers again.
+  const loading = model === null && statusError === null;
+  const loadFailed = model === null && statusError !== null;
 
   return (
     <div className="bg-bg-card rounded-xl border border-border shadow-md">
@@ -81,6 +89,16 @@ export const ModelStatusCard = memo(function ModelStatusCard() {
       {loading ? (
         <div className="px-4 py-3 text-sm text-text-muted">
           {t('Loading…')}
+        </div>
+      ) : loadFailed ? (
+        <div className="px-4 py-3">
+          <div className="flex items-center gap-2 text-xs text-danger" role="alert">
+            <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+            <span>{statusError}</span>
+          </div>
+          <Button size="sm" className="mt-2" onClick={() => { void fetchModelStatus(); }}>
+            {t('Retry')}
+          </Button>
         </div>
       ) : (
         <div className="px-4 py-3">

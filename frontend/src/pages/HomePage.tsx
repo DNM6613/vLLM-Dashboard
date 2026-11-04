@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Settings, Power, Loader2, Sun, Moon } from 'lucide-react';
+import { AlertCircle, Settings, Power, Loader2, Sun, Moon } from 'lucide-react';
 import { useI18n } from '../i18n/context';
 import { updateServerConfig } from '../api/serverConfig';
 import { useTheme } from '../hooks/useTheme';
+import { isAuthRequired } from '../stores/auth';
 import { invalidateHardwareFetch, invalidateSoftwareFetch, useHardwareStore } from '../stores/hardware';
 import { useModelStore } from '../stores/model';
 import { useServerConfig } from '../hooks/useServerConfig';
@@ -40,7 +41,7 @@ export function HomePage() {
   const { t, lang, toggleLang } = useI18n();
   const { theme, toggleTheme } = useTheme();
 
-  const { serverConfig, setServerConfig, savingConfig, configMessage, showServerConfig, setShowServerConfig, sshConnected, sshLight, apiLight, bmcStatus, serverVersion, shuttingDown, shutdownRequested, requestShutdownServer, confirmPowerAction, cancelShutdownServer, powerOning, handlePowerOnServer, handleSaveConfig } = useServerConfig();
+  const { serverConfig, setServerConfig, savingConfig, configMessage, showServerConfig, setShowServerConfig, sshConnected, sshLight, apiLight, bmcStatus, serverVersion, shuttingDown, shutdownRequested, powerActionError, requestShutdownServer, confirmPowerAction, cancelShutdownServer, powerOning, powerOnError, clearPowerOnError, handlePowerOnServer, handleSaveConfig } = useServerConfig();
 
   // v6: the three header lights show the NETWORK layer (fresh per-request
   // probe, 2-strike ping debounce owned by the backend); the text is the
@@ -82,7 +83,7 @@ export function HomePage() {
   const { benchmarkResults, benchmarkingIds, benchmarkErrors, handleBenchmark, showBenchmarkModal, setShowBenchmarkModal } = useBenchmark();
 
   const { connectConsole, startConsoleForModel, sendConsoleResize } = useConsoleWebSocket();
-  const { refreshing, scanMessage, starting, showLaunchConfigModal, setShowLaunchConfigModal, launchConfigModelName, launchConfigModelPath, launchCommand, setLaunchCommand, launchEnvVars, setLaunchEnvVars, savingLaunchConfig, handleRefresh, handleStartModel, handleStopModel, handleToggleLock, lockingId, handleOpenLaunchConfig, handleSaveLaunchConfig, handleDeleteModel, deletingId, stoppingId, deleteRequest, confirmDelete, cancelDelete, stopRequest, confirmStop, cancelStop, startRequest, confirmStart, cancelStart } = useModelManager({ startConsoleForModel, sshConnected, connectConsole });
+  const { refreshing, scanMessage, starting, showLaunchConfigModal, setShowLaunchConfigModal, launchConfigModelName, launchConfigModelPath, launchCommand, setLaunchCommand, launchEnvVars, setLaunchEnvVars, savingLaunchConfig, launchConfigError, handleRefresh, handleStartModel, handleStopModel, handleToggleLock, lockingId, handleOpenLaunchConfig, handleSaveLaunchConfig, handleDeleteModel, deletingId, stoppingId, deleteRequest, confirmDelete, cancelDelete, stopRequest, confirmStop, cancelStop, startRequest, confirmStart, cancelStart } = useModelManager({ startConsoleForModel, sshConnected, connectConsole });
   const saveHfToken = useCallback(async (value: string) => {
     const updated = await updateServerConfig({ hf_token: value.trim() ? value : null });
     setServerConfig(updated);
@@ -158,6 +159,9 @@ export function HomePage() {
     try {
       await handlePowerOnServer();
     } catch {
+      // Audit 2026-11-04 D-20: the error itself is recorded by the hook
+      // (powerOnError) and shown inline in the header; here we only clear
+      // the waiting state as before.
       clearPowerOnWait();
       setPowerOnWaiting(false);
     }
@@ -166,8 +170,10 @@ export function HomePage() {
     if (serverOn) {
       clearPowerOnWait();
       setPowerOnWaiting(false);
+      // A machine that is up makes a stale power-on error obsolete.
+      clearPowerOnError();
     }
-  }, [serverOn, clearPowerOnWait]);
+  }, [serverOn, clearPowerOnWait, clearPowerOnError]);
   useEffect(() => clearPowerOnWait, [clearPowerOnWait]);
 
   useEffect(() => {
@@ -177,7 +183,12 @@ export function HomePage() {
   useEffect(() => {
     // Polled over HTTP rather than the hardware WS: the WS frame cadence
     // stalls while deployment probes hold the shared SSH connection lock.
-    const poll = () => fetchModelStatus().catch((err) => { console.error('Model status poll error:', err); });
+    const poll = () => {
+      // Audit 2026-11-04 D-26: while the API-key gate is up every poll
+      // would just 401 again — skip the tick.
+      if (isAuthRequired()) return;
+      fetchModelStatus().catch((err) => { console.error('Model status poll error:', err); });
+    };
     void poll();
     const timer = setInterval(poll, 5000);
     return () => clearInterval(timer);
@@ -255,6 +266,23 @@ export function HomePage() {
                 </IconButton>
               )}
             </div>
+            {/* Audit 2026-11-04 D-19/D-20: failed power actions must not be
+                silent. The power-on error is header-only (no dialog there);
+                the power-action error also shows inside the still-open
+                PowerActionDialog — the header line is the fallback for when
+                the user closed that dialog mid-flight. */}
+            {powerOnError && (
+              <span role="status" className="flex items-center gap-1.5 text-xs text-danger">
+                <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                {powerOnError}
+              </span>
+            )}
+            {powerActionError && !shutdownRequested && (
+              <span role="status" className="flex items-center gap-1.5 text-xs text-danger">
+                <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                {powerActionError}
+              </span>
+            )}
           </div>
         </div>
       </div>
@@ -341,6 +369,7 @@ export function HomePage() {
           onEnvVarsChange={setLaunchEnvVars}
           onSave={handleSaveLaunchConfig}
           saving={savingLaunchConfig}
+          error={launchConfigError}
           onClose={() => setShowLaunchConfigModal(false)}
         />
       )}
@@ -392,6 +421,7 @@ export function HomePage() {
           bmcConfigured={bmcStatus.configured}
           onConfirm={confirmPowerAction}
           onCancel={cancelShutdownServer}
+          error={powerActionError}
         />
       )}
     </div>

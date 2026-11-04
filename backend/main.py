@@ -2,6 +2,7 @@ import contextlib
 import copy
 import logging
 import os
+import sys
 
 import uvicorn
 from dotenv import load_dotenv
@@ -23,9 +24,11 @@ from .api import (
     server_config_router,
     ws_auth_router,
 )
+from .config.connection_probes import set_remote_executor_factory
 from .config.remote_client import config_manager
 from .config.settings import settings
 from .console.session_manager import console_session_manager, websocket_console
+from .executor import remote_executor as _remote_executor_mod
 from .middleware import (
     _error_response,
     _RedactApiKeyFilter,
@@ -34,7 +37,6 @@ from .middleware import (
     body_size_gate_middleware,
     http_exception_handler,
     request_id_metrics_middleware,
-    request_log_middleware,
     unhandled_exception_handler,
     validation_exception_handler,
 )
@@ -50,6 +52,67 @@ from .ws.hardware_broadcaster import hardware_broadcaster, websocket_hardware
 load_dotenv()
 
 logger = logging.getLogger(__name__)
+
+# audit 2026-11-04 D-15: a non-ASCII API_KEY no longer 500s the auth chain (the
+# middleware compares UTF-8 bytes), but such a key cannot be transmitted
+# reliably as a raw X-API-Key header value — flag it at startup so the
+# misconfiguration is visible instead of a silent auth outage. Non-fatal.
+if settings.API_KEY and not settings.API_KEY.isascii():
+    logger.error(
+        "API_KEY contains non-ASCII characters — use an ASCII API key; a "
+        "non-ASCII key cannot be sent reliably in the X-API-Key header")
+
+# audit 2026-11-04 D-34 (team-lead ruling): the dev entry (uvicorn
+# backend.main:app) imports this module WITHOUT running main(), so
+# check_open_auth_policy() never fires there and the keyless open-auth start
+# was completely silent (middleware just passes). Flag it at import time so
+# open auth is visible on that path too. Fires only keyless AND unconfirmed;
+# with DEPLOY_ALLOW_OPEN_AUTH=1 it stays silent (explicit confirmation — the
+# production path's main() carries the WARNING). Non-fatal by design.
+if not settings.API_KEY and settings.DEPLOY_ALLOW_OPEN_AUTH != "1":
+    logger.warning(
+        "API_KEY is not set and DEPLOY_ALLOW_OPEN_AUTH is not \"1\" — the auth "
+        "gate will run OPEN (unauthenticated) on %s. Set VLLM_DASHBOARD_API_KEY, "
+        "or set DEPLOY_ALLOW_OPEN_AUTH=1 to confirm open auth explicitly "
+        "(audit 2026-11-04 D-34).",
+        settings.API_HOST)
+
+
+# audit 2026-11-04 D-34 (user ruling): running WITHOUT an API_KEY leaves the
+# auth gate open on 0.0.0.0. The 2026-10-16 B1 ruling accepted that trusted-
+# LAN posture and it is recorded; this change makes the confirmation
+# EXPLICIT. Startup is refused (fail-fast, sys.exit) when there is no
+# API_KEY and the operator has NOT explicitly confirmed open auth via
+# DEPLOY_ALLOW_OPEN_AUTH=1. Strict "1" semantics: any other value counts as
+# unconfirmed. With an API_KEY set, this check is a no-op (the normal startup
+# path is untouched). Called from main() — never at import time — so test
+# suites that import this module are unaffected.
+def check_open_auth_policy() -> None:
+    if settings.API_KEY:
+        # Key configured: the auth gate is enforced — nothing to confirm.
+        return
+    if settings.DEPLOY_ALLOW_OPEN_AUTH == "1":
+        # Explicitly confirmed: allow open auth, but keep the explicit
+        # reminder so the open gate stays visible in the logs.
+        logger.warning(
+            "API_KEY is not set and DEPLOY_ALLOW_OPEN_AUTH=1 — starting with "
+            "the auth gate OPEN (all requests unauthenticated) on %s. "
+            "Only appropriate on a fully trusted network.",
+            settings.API_HOST)
+        return
+    # No key and no explicit confirmation: refuse to start.
+    logger.error(
+        "REFUSING TO START (audit 2026-11-04 D-34):\n"
+        "  current state: API_KEY is NOT set and DEPLOY_ALLOW_OPEN_AUTH is "
+        "not \"1\", so the auth gate would run OPEN (no API key) on %s\n"
+        "  two ways to proceed (pick one):\n"
+        "    1) set an API key:                 VLLM_DASHBOARD_API_KEY=<key> "
+        "(or API_KEY=<key>)\n"
+        "    2) explicitly confirm open auth:   DEPLOY_ALLOW_OPEN_AUTH=1 "
+        "(trusted networks only)",
+        settings.API_HOST)
+    sys.exit(1)
+
 
 @contextlib.asynccontextmanager
 async def lifespan(_: FastAPI):
@@ -81,10 +144,9 @@ app = FastAPI(title="vLLM-Dashboard", version=__version__, lifespan=lifespan,
 
 app.middleware("http")(auth_middleware)
 app.middleware("http")(request_id_metrics_middleware)
-# Records every /api/v1 request (incl. 401s rejected by auth).
-app.middleware("http")(request_log_middleware)
 # Outermost of all: reject oversized bodies on the Content-Length header
-# before anything reads them (audit 2026-10-23 C-1).
+# (and unknown-length chunked bodies — audit 2026-11-04 D-13) before
+# anything reads them (audit 2026-10-23 C-1).
 app.middleware("http")(body_size_gate_middleware)
 app.add_exception_handler(HTTPException, http_exception_handler)
 app.add_exception_handler(RequestValidationError, validation_exception_handler)
@@ -124,6 +186,14 @@ app.include_router(ws_auth_router)
 
 app.add_api_websocket_route("/ws/hardware", websocket_hardware)
 app.add_api_websocket_route("/ws/console", websocket_console)
+
+# Audit 2026-11-04 D-17: composition-time injection — the config layer's
+# SSH probe reaches the remote executor through a factory wired here
+# instead of importing the executor layer (config must not depend on
+# executor). The lambda resolves the module attribute at CALL time, so
+# test patches on the executor module stay visible.
+set_remote_executor_factory(
+    lambda: _remote_executor_mod.get_remote_executor())
 
 @app.get("/health")
 def health_check():
@@ -191,6 +261,11 @@ def main():
         # uvicorn.* loggers — backend.* records still flow through this root
         # handler, so it must redact api_key=/ticket= like the uvicorn side.
         _handler.addFilter(_RedactApiKeyFilter())
+    # audit 2026-11-04 D-34: fail-fast — refuse to start with an open auth
+    # gate unless the operator explicitly confirmed it (see
+    # check_open_auth_policy above). Runs here (startup path) so it is
+    # enforced for real runs but not for modules that merely import app.
+    check_open_auth_policy()
     logger.info("Starting vLLM-Dashboard API Server")
 
     uvicorn.run(

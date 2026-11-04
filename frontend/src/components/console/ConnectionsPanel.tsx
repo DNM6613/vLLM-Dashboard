@@ -2,6 +2,7 @@ import { memo, useCallback, useEffect, useRef, useState } from 'react';
 import { FileText, Plus } from 'lucide-react';
 import { getConnections, getRequests, setConnectionNote } from '../../api/monitor';
 import type { ConnectionInfo, RequestEntry } from '../../api/monitor';
+import { isAuthRequired } from '../../stores/auth';
 import { useI18n } from '../../i18n/context';
 import type { Interp } from '../../i18n/context';
 import { Modal } from '../ui/Modal';
@@ -95,6 +96,9 @@ export const ConnectionsPanel = memo(function ConnectionsPanel() {
     // old value). Only the latest request's response may land.
     let reqId = 0;
     const load = async () => {
+      // Audit 2026-11-04 D-26: while the API-key gate is up every poll
+      // would just 401 again — skip the tick.
+      if (isAuthRequired()) return;
       const id = ++reqId;
       try {
         const rows = await getConnections();

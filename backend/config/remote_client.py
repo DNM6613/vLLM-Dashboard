@@ -157,11 +157,31 @@ class ConfigManager(ConnectionProbeMixin):
         config_dir = os.path.dirname(self.config_file)
         os.makedirs(config_dir, exist_ok=True)
         config_dict = self.config.model_dump()
+        # audit 2026-11-04 D-01: after a decrypt failure / transient key loss a
+        # credential reads back blank in memory while its `enc:` ciphertext is
+        # still on disk. Blank in-memory values must NOT wipe that ciphertext —
+        # doing so turns a recoverable state (re-mount the key volume) into
+        # permanent loss. Preserve the on-disk ciphertext when the in-memory
+        # value is empty and the disk value is an `enc:` ciphertext.
+        on_disk: dict[str, Any] = {}
+        if os.path.exists(self.config_file):
+            try:
+                with open(self.config_file, encoding="utf-8") as _f:
+                    _existing = json.load(_f)
+                if isinstance(_existing, dict):
+                    on_disk = _existing
+            except (json.JSONDecodeError, OSError):
+                on_disk = {}
         try:
             fernet = _fernet()
             for field in _CRED_FIELDS:
                 value = config_dict.get(field)
-                if isinstance(value, str) and value:
+                disk_value = on_disk.get(field)
+                if (isinstance(value, str) and not value
+                        and isinstance(disk_value, str)
+                        and disk_value.startswith("enc:")):
+                    config_dict[field] = disk_value
+                elif isinstance(value, str) and value:
                     config_dict[field] = _encrypt_credential(fernet, value)
         except Exception as e:
             # Never fall back to plaintext credentials on disk — abort the

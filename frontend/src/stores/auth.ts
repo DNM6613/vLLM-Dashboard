@@ -12,3 +12,12 @@ export const useAuthStore = create<AuthStore>((set, get) => ({
     set({ authRequired: true, lastPromptAt: now });
   },
 }));
+
+// Audit 2026-11-04 D-26: ambient polling kept hammering the API after a 401
+// flipped authRequired — every tick just produced another 401 (a 401 storm).
+// Every poll tick must call this at its entry and skip the tick while the
+// API-key gate is up. `getState()` is used (not the hook) so the poll loops
+// stay unsubscribed from the store — no re-renders, no effect re-runs.
+export function isAuthRequired(): boolean {
+  return useAuthStore.getState().authRequired;
+}

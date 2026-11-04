@@ -13,7 +13,6 @@ from fastapi.responses import JSONResponse
 from prometheus_client import Counter, Histogram
 
 from .config.settings import settings
-from .service.request_log import BODY_PREVIEW_CAP, request_log
 from .ws import ticket as ws_ticket
 
 load_dotenv()
@@ -29,7 +28,21 @@ class _RequestIdLogFilter(logging.Filter):
         record.request_id = request_id_var.get()
         return True
 
-_API_KEY_QUERY_RE = re.compile(r"(api_key=|ticket=)[^&\s\"']+")
+# audit 2026-11-04 D-18 (F-ARCH-10): the old single pattern only redacted the
+# two literal query forms `api_key=` / `ticket=`, so other key spellings
+# (apikey=, api-key=), the `x-api-key:` header form and JSON fields
+# ("api_key": "...") leaked verbatim into uvicorn/root logs. The three
+# case-insensitive patterns below cover the common shapes; each redacts the
+# VALUE to a fixed `***` (the key name is kept so log lines stay readable).
+_CRED_QUERY_RE = re.compile(r"(?i)((?:api[_-]?key|ticket)\s*=\s*)[^\s&\"']+")
+_CRED_HEADER_RE = re.compile(r"(?i)(x-api-key\s*[:=]\s*)[^\s\"'>]+")
+_CRED_JSON_RE = re.compile(r"(?i)([\"']?(?:api[_-]?key|ticket)[\"']?\s*:\s*)[\"'][^\"'\s]*[\"']")
+
+def _redact_value(text: str) -> str:
+    text = _CRED_QUERY_RE.sub(r"\1***", text)
+    text = _CRED_HEADER_RE.sub(r"\1***", text)
+    text = _CRED_JSON_RE.sub(r"\1***", text)
+    return text
 
 class _RedactApiKeyFilter(logging.Filter):
 
@@ -37,7 +50,7 @@ class _RedactApiKeyFilter(logging.Filter):
         args = record.args
         if args and isinstance(args, tuple):
             record.args = tuple(
-                _API_KEY_QUERY_RE.sub(r"\1***", a) if isinstance(a, str) else a
+                _redact_value(a) if isinstance(a, str) else a
                 for a in args
             )
         return True
@@ -65,6 +78,9 @@ _HTTP_STATUS_CODES = {
     422: "validation_error",
     500: "internal_error", 502: "bad_gateway", 503: "service_unavailable",
 }
+# audit 2026-11-04 D-13: the body-size gate returns 411 for chunked bodies —
+# the code is passed explicitly to _error_response, so no entry in the map
+# above is needed (the map only serves http_exception_handler lookups).
 
 def _error_response(status_code: int, code: str, message: str, request: Request, details=None) -> JSONResponse:
     request_id = getattr(request.state, "request_id", None)
@@ -117,41 +133,22 @@ async def request_id_metrics_middleware(request: Request, call_next):
     response.headers["X-Request-ID"] = request_id
     return response
 
-# --- Access log (接入情况面板) -------------------------------------------
+# --- Request body handling ---------------------------------------------
+# audit 2026-11-04 D-14 (F-ARCH-05): the request_log middleware that used to
+# preview request bodies (with a credential-path exclusion list) was deleted
+# — no endpoint consumed its ring (the connections panel is served by
+# vllm_access_log). With no consumer, NO request body is captured into any
+# log: the credential-body leak surface (audit 2026-10-20 P2-1 / 2026-10-22
+# SEC-2) is closed structurally, not by per-path exclusion.
 
-# The panel's own plumbing must not flood the log it serves.
-_MONITOR_PATH_PREFIX = "/api/v1/monitor/"
 _BODY_METHODS = ("POST", "PUT", "PATCH")
-# /api/v1 endpoints that receive plaintext credentials in one body
-# (api_key / ssh_password / bmc_password / hf_token — see the
-# server_config payload): their bodies must NOT enter the request log,
-# which GET /api/v1/monitor/requests returns verbatim to the connections
-# panel (audit 2026-10-20 P2-1). The entry is still recorded, with
-# body=None.
-# Audit 2026-10-22 SEC-2: the launch-config body is credential-shaped too —
-# start_command may carry --api-key and env_vars may carry VLLM_API_KEY,
-# which would otherwise leak verbatim into the access log.
-_CREDENTIAL_BODY_PATHS = ("/api/v1/config/server", "/api/v1/models/launch-config")
-# Audit 2026-10-22 SEC-1: the access log is an in-memory + on-disk trail
-# served verbatim to the connections panel, so an unbounded request body
-# must not be read into memory (or into the log) just to preview it.
-# Bodies at/above this cap are recorded WITHOUT a preview; the entry
-# itself is still written.
-_BODY_PREVIEW_MAX = 256 * 1024
-
-
-def _sanitize_body(raw: bytes) -> str | None:
-    if not raw:
-        return None
-    text = raw[:BODY_PREVIEW_CAP].decode("utf-8", "replace")
-    return "".join(ch for ch in text if ch == "\n" or ch == "\t" or ch >= " ")
-
-
 # Audit 2026-10-23 C-1: FastAPI/Pydantic buffer the whole request body in
 # memory — a multi-GB JSON from an (authenticated) LAN client would OOM
 # the container. Gate on the Content-Length header at the outermost layer
 # (registered last in main.py), before any body is read. Chunked bodies
-# (no parsable Content-Length) are outside the gate.
+# carry no parsable Content-Length, so the gate rejects them outright
+# (audit 2026-11-04 D-13): none of the dashboard's endpoints need chunked
+# uploads, and an unknown-length stream must not reach a handler unchecked.
 _BODY_SIZE_LIMIT = 64 * 1024 * 1024
 
 async def body_size_gate_middleware(request: Request, call_next):
@@ -165,32 +162,20 @@ async def body_size_gate_middleware(request: Request, call_next):
                 413, "payload_too_large",
                 f"Request body exceeds the {_BODY_SIZE_LIMIT // (1024 * 1024)} MB limit",
                 request)
+        # audit 2026-11-04 D-13 (F-ARCH-04): a chunked body has no parsable
+        # Content-Length (parsed as 0 above) and previously sailed past the
+        # gate unchecked — a multi-GB chunked stream would OOM the container
+        # exactly like an oversized fixed-length body. Reject it (411): the
+        # dashboard's endpoints (server config, launch config, deploy
+        # payloads) only accept JSON with a known length.
+        if content_length == 0 and "chunked" in (
+                request.headers.get("transfer-encoding") or "").lower():
+            return _error_response(
+                411, "length_required",
+                "Chunked request bodies are not accepted — send the body "
+                "with a Content-Length header",
+                request)
     return await call_next(request)
-
-async def request_log_middleware(request: Request, call_next):
-    path = request.url.path
-    if (request.method == "OPTIONS"
-            or not path.startswith("/api/v1")
-            or path.startswith(_MONITOR_PATH_PREFIX)):
-        return await call_next(request)
-    body_preview = None
-    if request.method in _BODY_METHODS and path not in _CREDENTIAL_BODY_PATHS:
-        # Audit 2026-10-22 SEC-1: gate on Content-Length — a body at/above
-        # the cap (or with no parsable length, e.g. chunked transfer) is
-        # NOT read; the entry is still recorded, without a preview.
-        try:
-            content_length = int(request.headers.get("content-length") or 0)
-        except ValueError:
-            content_length = 0
-        if 0 < content_length < _BODY_PREVIEW_MAX:
-            try:
-                body_preview = _sanitize_body(await request.body())
-            except Exception:
-                body_preview = None
-    response = await call_next(request)
-    ip = request.client.host if request.client else "?"
-    request_log.record(ip, request.method, path, response.status_code, body_preview)
-    return response
 
 
 def _auth_enabled() -> bool:
@@ -208,7 +193,12 @@ async def auth_middleware(request: Request, call_next):
     if request.method == "OPTIONS":
         return await call_next(request)
     provided = request.headers.get("X-API-Key", "")
-    if provided and hmac.compare_digest(provided, settings.API_KEY):
+    # audit 2026-11-04 D-15: compare_digest on two str args requires both to be
+    # pure ASCII — a non-ASCII API key raised TypeError and 500'd every /api/*.
+    # Encode both sides to UTF-8 bytes first (still constant-time via
+    # compare_digest on bytes) so a non-ASCII key yields a clean 401.
+    if provided and hmac.compare_digest(
+            provided.encode("utf-8"), settings.API_KEY.encode("utf-8")):
         return await call_next(request)
     return _error_response(401, "unauthorized", "Invalid or missing API key", request)
 

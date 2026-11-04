@@ -68,6 +68,10 @@ describe('useModelManager model switch (start while another runs)', () => {
     expect(modelsApi.stopModel).toHaveBeenCalledTimes(1);
     expect(modelsApi.startModel).not.toHaveBeenCalled();
     expect(result.current.startRequest).toBeNull();
+    // Audit 2026-11-04 D-23: the skipped start must not be silent — it is
+    // surfaced through the existing ModelList banner (model store error).
+    expect(useModelStore.getState().error)
+      .toBe('Start not executed: Alpha could not be stopped');
   });
 
   it('does not open the launch config modal when the load fails (FE-5)', async () => {
@@ -77,6 +81,21 @@ describe('useModelManager model switch (start while another runs)', () => {
       await result.current.handleOpenLaunchConfig('b', 'Beta', '/models/b');
     });
     expect(result.current.showLaunchConfigModal).toBe(false);
+    // Audit 2026-11-04 D-22: the silent failure now surfaces through the
+    // existing ModelList banner (model store error).
+    expect(useModelStore.getState().error).toBe('boom');
+  });
+
+  it('keeps the launch config modal open with the error when the save fails (audit 2026-11-04 D-21)', async () => {
+    vi.mocked(modelsApi.saveLaunchConfig).mockRejectedValueOnce(new Error('disk full'));
+    const { result } = renderManager();
+    await act(async () => { await result.current.handleOpenLaunchConfig('b', 'Beta', '/models/b'); });
+    expect(result.current.showLaunchConfigModal).toBe(true);
+    await act(async () => { await result.current.handleSaveLaunchConfig(); });
+    // the modal stays open (config was NOT persisted) and carries the error
+    expect(result.current.showLaunchConfigModal).toBe(true);
+    expect(result.current.savingLaunchConfig).toBe(false);
+    expect(result.current.launchConfigError).toBe('Save failed: disk full');
   });
 
   it('starts directly when nothing else is running or loading', async () => {

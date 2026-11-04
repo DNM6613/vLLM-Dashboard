@@ -14,6 +14,8 @@ export const ZH: Record<string, string> = {
   'Power OFF': '关闭电源',
   'Power ON': '打开电源',
   'Power-on failed': '开机失败',
+  'Power-on failed: {msg}': '开机失败：{msg}',
+  'Power action failed: {msg}': '电源操作失败：{msg}',
   'Switch to light theme': '切换到浅色主题',
   'Switch to dark theme': '切换到深色主题',
   'Downloading {name}...': '正在下载 {name}...',
@@ -34,6 +36,8 @@ export const ZH: Record<string, string> = {
 
   'Model Status': '模型状态',
   'Loading…': '加载中…',
+  'Failed to load model status': '模型状态加载失败',
+  'Retry': '重试',
   'CUDA': 'CUDA',
   'vLLM': 'vLLM',
   'Running/Queue': '运行/排队',
@@ -179,6 +183,7 @@ export const ZH: Record<string, string> = {
   "Start command not configured — open the model's Launch Config and set a start command first.":
     '启动命令未配置 — 请先打开该模型的启动配置并设置启动命令。',
   'Start failed: {msg}': '启动失败：{msg}',
+  'Start not executed: {name} could not be stopped': '启动未执行：{name} 无法停止',
   'unknown error': '未知错误',
   'Stop timed out: the process may still be running. GPU memory may remain in use.':
     '停止超时：进程可能仍在运行，显存可能仍被占用。',
@@ -194,6 +199,8 @@ export const ZH: Record<string, string> = {
   'Config load failed — reload the page before saving': '配置加载失败 — 保存前请刷新页面',
   'Configuration saved': '配置已保存',
   'Save failed': '保存失败',
+  'Save failed: {msg}': '保存失败：{msg}',
+  'Launch config unavailable': '启动配置不可用',
   'Power action?': '电源操作',
   'Hard power off — immediate, the OS does not shut down cleanly.': '硬断电——立即断电，不走正常关机流程',
   'Graceful shutdown — the OS shuts down normally.': '优雅关机——系统走正常关机流程',

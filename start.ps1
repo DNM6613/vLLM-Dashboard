@@ -1,4 +1,4 @@
-[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+﻿[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 chcp 65001 > $null
 
 Write-Host "========================================"
@@ -8,11 +8,33 @@ Write-Host "========================================"
 $envFile = Join-Path $PSScriptRoot ".env"
 $apiHost = "0.0.0.0"
 $apiPort = 5174
+# Audit 2026-11-04 D-34 extension: the dev/native uvicorn path used to BYPASS
+# main()'s open-auth fail-fast (zero signal, keyless start). Enforce the SAME
+# explicit confirmation here, reading the key/confirm exactly the way the
+# backend does (env vars win over .env — settings.py env_file=".env").
+$apiKey = if ($env:VLLM_DASHBOARD_API_KEY) { $env:VLLM_DASHBOARD_API_KEY } elseif ($env:API_KEY) { $env:API_KEY } else { $null }
+$allowOpenAuth = $env:DEPLOY_ALLOW_OPEN_AUTH
 if (Test-Path $envFile) {
     Get-Content $envFile | ForEach-Object {
         if ($_ -match '^\s*API_HOST\s*=\s*(.+)\s*$') { $apiHost = $matches[1].Trim() }
         elseif ($_ -match '^\s*API_PORT\s*=\s*(\d+)\s*$') { $apiPort = [int]$matches[1] }
+        elseif ($null -eq $apiKey -and $_ -match '^\s*(VLLM_DASHBOARD_API_KEY|API_KEY)\s*=\s*(.+)\s*$') { $apiKey = $matches[2].Trim().Trim('"') }
+        elseif ([string]::IsNullOrEmpty($allowOpenAuth) -and $_ -match '^\s*DEPLOY_ALLOW_OPEN_AUTH\s*=\s*(.+)\s*$') { $allowOpenAuth = $matches[1].Trim().Trim('"') }
     }
+}
+if (-not $apiKey -and $allowOpenAuth -ne '1') {
+    Write-Host "========================================" -ForegroundColor Red
+    Write-Host '  REFUSING TO START: no API key and DEPLOY_ALLOW_OPEN_AUTH is not "1"' -ForegroundColor Red
+    Write-Host "  (audit 2026-11-04 D-34 extension — the dev/native path used to start" -ForegroundColor Red
+    Write-Host "   keyless with zero signal; the production path already enforces this)" -ForegroundColor Red
+    Write-Host "  Two ways out:" -ForegroundColor Yellow
+    Write-Host "   1) set a key:         API_KEY=<key>            in .env (recommended)" -ForegroundColor Yellow
+    Write-Host "   2) confirm open auth: DEPLOY_ALLOW_OPEN_AUTH=1 in .env (trusted intranet only)" -ForegroundColor Yellow
+    Write-Host "========================================" -ForegroundColor Red
+    exit 1
+}
+if (-not $apiKey) {
+    Write-Host "  WARNING: starting WITHOUT an API key — DEPLOY_ALLOW_OPEN_AUTH=1 confirms open auth (audit 2026-11-04 D-34)" -ForegroundColor Yellow
 }
 
 $pythonExe = "python"
@@ -87,17 +109,39 @@ if (-not $npmCmd) {
     Write-Host "  Frontend will not start (backend on port $apiPort keeps running). Re-run this script after installing Node.js" -ForegroundColor Red
     exit 1
 }
+# Audit 2026-11-04 D-45: node_modules that is STALE (package-lock.json
+# newer than the install — a dependency update) used to be skipped, causing
+# runtime "Cannot find module". `npm ci` (never rewrites the lock — unlike
+# the old `npm install`, which was a lock-drift source) runs when
+# node_modules is missing OR the lock file is newer than it.
 $nodeModulesDir = Join-Path $PSScriptRoot "frontend\node_modules"
+$lockFile = Join-Path $PSScriptRoot "frontend\package-lock.json"
+$stale = $false
+if (Test-Path $lockFile -and (Test-Path $nodeModulesDir)) {
+    $stale = ((Get-Item $lockFile).LastWriteTimeUtc -gt (Get-Item $nodeModulesDir).LastWriteTimeUtc)
+}
 if (-not (Test-Path $nodeModulesDir)) {
-    Write-Host "  frontend\node_modules not found, running npm install first..." -ForegroundColor Yellow
+    Write-Host "  frontend\node_modules not found, running npm ci first..." -ForegroundColor Yellow
     Push-Location (Join-Path $PSScriptRoot "frontend")
-    npm install
+    npm ci
     Pop-Location
     if ($LASTEXITCODE -ne 0) {
-        Write-Host "  ERROR: npm install failed, frontend cannot start" -ForegroundColor Red
+        Write-Host "  ERROR: npm ci failed, frontend cannot start" -ForegroundColor Red
         exit 1
     }
-    Write-Host "  npm install done"
+    Write-Host "  npm ci done"
+} elseif ($stale) {
+    Write-Host "  package-lock.json is newer than node_modules — reinstalling (npm ci)..." -ForegroundColor Yellow
+    Push-Location (Join-Path $PSScriptRoot "frontend")
+    npm ci
+    Pop-Location
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host "  ERROR: npm ci failed, frontend cannot start" -ForegroundColor Red
+        exit 1
+    }
+    Write-Host "  npm ci done (dependencies changed since last install)"
+} else {
+    Write-Host "  frontend\node_modules up to date (skipping install)" -ForegroundColor Yellow
 }
 Push-Location (Join-Path $PSScriptRoot "frontend")
 $frontend = Start-Process -FilePath "cmd" -ArgumentList "/c", "npm run dev" -PassThru -WindowStyle Normal

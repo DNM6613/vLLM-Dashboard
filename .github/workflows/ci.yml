@@ -78,6 +78,17 @@ jobs:
       - name: Lint (ruff)
         run: ruff check backend/ tests/ tools/
 
+      - name: pyc hygiene — no tracked __pycache__ (audit 2026-11-04 D-28)
+        # .gitignore covers __pycache__/ and *.pyc; this step catches a
+        # force-added build artifact. D-28: orphan .pyc files (including a
+        # pytest-tagged pyc for a test file that no longer exists) sat in
+        # the working tree with nothing in CI to flag a committed one.
+        run: |
+          if [ -n "$(git ls-files | grep -E '\.pyc$|__pycache__' || true)" ]; then
+            echo "COMMIT_FAILED: tracked .pyc / __pycache__ files (gitignored by policy)"
+            git ls-files | grep -E '\.pyc$|__pycache__'
+            exit 1
+          fi
 
       - name: Run unit tests
         # pytest (not unittest discover): tests/test_security_regression.py
@@ -145,3 +156,24 @@ jobs:
             sleep 5
           done
           docker rm -f vllm-dashboard-smoke > /dev/null
+
+  ps1-bom:
+    # Audit 2026-11-04 D-37: PowerShell 5.1 on a Chinese Windows decodes a
+    # BOM-less .ps1 as ANSI/GBK — every Chinese Write-Host would garble.
+    # 10-23 E-9 claimed the two files were fixed; the fix never landed in
+    # the tree. This assertion makes a stripped BOM a hard CI failure.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Assert every .ps1 starts with UTF-8 BOM (EF BB BF)
+        run: |
+          fail=0
+          for f in $(git ls-files '*.ps1'); do
+            first3=$(head -c 3 "$f" | od -An -tx1 | tr -d ' \n')
+            if [ "$first3" != "efbbbf" ]; then
+              echo "COMMIT_FAILED: $f does not start with a UTF-8 BOM (got: $first3)"
+              fail=1
+            fi
+          done
+          exit $fail

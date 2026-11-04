@@ -590,7 +590,7 @@ class TestCudaEndpoint(unittest.TestCase):
     def setUp(self):
         # The /cuda response is now TTL-cached in the endpoint module; a
         # cached body from one test must never leak into the next.
-        from backend.api import deployment_common as dc
+        from backend.api import deployment_cache as dc
         dc._read_cache.clear()
         dc._read_inflight.clear()
 
@@ -1410,7 +1410,7 @@ class TestCachedDeploymentRead(unittest.TestCase):
     re-requests them; without the cache every poll re-paid ~10s of SSH."""
 
     def setUp(self):
-        from backend.api import deployment_common as dc
+        from backend.api import deployment_cache as dc
         self.dc = dc
         dc._read_cache.clear()
         dc._read_inflight.clear()

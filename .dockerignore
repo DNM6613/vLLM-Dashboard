@@ -1,49 +1,15 @@
-venv/
-__pycache__/
-*.pyc
-*.egg-info/
-.git/
-.gitignore
-
-frontend/node_modules/
-frontend/dist/
-
-data/
-.env
-.env.example
-# Audit 2026-10-22 INF-12: cover every local env variant, not just the two
-# named files (.env.prod, .env.local, ...) — they may carry real secrets.
-.env.*
-
-*.key
-*.pem
-*.corrupt
-
-deploy_nas.py
-deploy_fpk.py
-start_nas.py
-fix_fpk.py
-inspect_fpk.py
-check_logs.py
-
-.vscode/
-.idea/
-
-_nas_deploy.tar
-_server_deploy.tar
-.qwen/
-tools/
-tests/
-dist/
-build/
-.pytest_cache/
-.ruff_cache/
-
-*.md
-# Audit 2026-10-22 INF-4: renamed from deploy.sh (both listed so an image
-# built from an un-migrated tree never ships the old name either).
-deploy.sh
-native_install.sh
-start.ps1
-
-fpk/
+# Audit 2026-11-04 D-44: WHITELIST mode. The old blacklist still leaked
+# non-deliverables (.workbuddy/, .playwright-cli/, scratch files) into the
+# build context sent to the daemon (F-OPS-18). The Dockerfile COPYs only
+# requirements-lock.txt, backend/ and the frontend build inputs — so
+# everything is excluded by default and re-included explicitly below.
+*
+!requirements-lock.txt
+!backend/
+!frontend/
+# frontend/ is re-included above; strip the non-source trees again
+# (they are regenerated INSIDE the image by the frontend-builder stage):
+frontend/node_modules
+frontend/dist
+frontend/.playwright-cli
+frontend/home.yaml

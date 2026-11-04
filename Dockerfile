@@ -5,6 +5,15 @@ FROM node:22-slim AS frontend-builder
 # hosts can pass --build-arg NPM_REGISTRY=https://... to speed up npm ci.
 ARG NPM_REGISTRY=""
 
+# Audit 2026-11-04 D-41: build-time bundle fingerprint. vite `define`
+# bakes VDB_BUILD_HASH into the JS bundle (see main.tsx), so the deploy
+# verify step can prove the deployed frontend matches the deployed source
+# without depending on an i18n string (the old 'Server Config' grep broke
+# on any i18n rename). server_deploy.py passes --build-arg VDB_BUILD_HASH
+# = sha256 of the shipped tar.
+ARG VDB_BUILD_HASH=""
+ENV VDB_BUILD_HASH="$VDB_BUILD_HASH"
+
 WORKDIR /build
 
 COPY frontend/package.json frontend/package-lock.json* ./
@@ -18,6 +27,12 @@ FROM python:3.12-slim AS runtime
 # Audit 2026-10-22 INF-5: opt-in pip index mirror (same semantics as the
 # NPM_REGISTRY build-arg above).
 ARG PIP_INDEX_URL=""
+
+# Audit 2026-11-04 D-41: carry the build fingerprint in the runtime image
+# env — the deploy verify step reads it back with `docker inspect` and
+# greps it out of the deployed bundle (image and bundle must agree).
+ARG VDB_BUILD_HASH=""
+ENV VDB_BUILD_HASH="$VDB_BUILD_HASH"
 
 WORKDIR /app
 

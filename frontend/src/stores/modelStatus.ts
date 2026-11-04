@@ -1,9 +1,16 @@
 import { create } from 'zustand';
 import { getModelRuntimeStatus } from '../api/modelStatus';
+import { tRaw } from '../i18n/strings';
+import { errMsgLocalized } from './model';
 import type { ModelRuntimeStatus } from '../types';
 
 export interface ModelStatusStore {
   model: ModelRuntimeStatus | null;
+  // Audit 2026-11-04 D-25: `model === null` alone is ambiguous (loading vs.
+  // failed first fetch) — a failed first fetch used to leave the status card
+  // on "Loading…" forever (low reachability). The card renders this error
+  // with a retry instead; the 5s poll also retries automatically.
+  error: string | null;
   fetchModelStatus: () => Promise<void>;
 }
 
@@ -19,6 +26,7 @@ function _sameModel(a: ModelRuntimeStatus, b: ModelRuntimeStatus): boolean {
 
 export const useModelStatusStore = create<ModelStatusStore>((set, get) => ({
   model: null,
+  error: null,
 
   fetchModelStatus: async () => {
     const reqId = ++_msFetchReqId;
@@ -27,11 +35,21 @@ export const useModelStatusStore = create<ModelStatusStore>((set, get) => ({
       if (reqId === _msFetchReqId) {
         const current = get().model;
         if (!current || !_sameModel(current, data)) {
-          set({ model: data });
+          set({ model: data, error: null });
+        } else if (get().error !== null) {
+          // Model unchanged, but a previous failure must not linger once a
+          // poll answers again.
+          set({ error: null });
         }
       }
-    } catch (error) {
+    } catch (error: unknown) {
       if (reqId === _msFetchReqId) {
+        // Audit 2026-11-04 D-25: only record the failure while there is no
+        // data to show — with stale data the card keeps rendering it and the
+        // next good poll replaces it.
+        if (get().model === null) {
+          set({ error: errMsgLocalized(error) || tRaw('Failed to load model status') });
+        }
         console.error('Failed to fetch model status:', error);
       }
     }

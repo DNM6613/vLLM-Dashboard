@@ -4,6 +4,14 @@ import path from 'path'
 
 export default defineConfig({
   plugins: [react()],
+  // Audit 2026-11-04 D-41: bake the deploy build fingerprint (VDB_BUILD_HASH
+  // build arg, set by tools/server_deploy.py) into the bundle so the deploy
+  // verify step can match image-to-bundle without depending on an i18n
+  // string (the old 'Server Config' grep failed on any i18n rename).
+  // Referenced in src/main.tsx (data-build-hash attribute).
+  define: {
+    __BUILD_HASH__: JSON.stringify(process.env.VDB_BUILD_HASH || ''),
+  },
   resolve: {
     alias: {
       '@': path.resolve(__dirname, './src'),

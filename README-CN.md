@@ -74,3 +74,16 @@ bash start.sh   # Linux / macOS
 ```
 
 浏览器打开 http://localhost:5174。
+
+## 驱动基线与回滚
+
+**驱动基线由操作者外部（out-of-band）管理**：面板不自动维护、不校验目标机的驱动基线（2026-11-04 审计 D-40 / OPS-14，用户裁决：维持现状 + 文档化，MVP 阶段不自动化基线管理）。10.131.1.7 的现行基线（自编译内核模块 + .run 用户态 + 7 个 nvidia apt 包 `apt-mark hold` + modprobe dwords）见 [docs/gpu-driver-incident-2026-11-01.md](docs/gpu-driver-incident-2026-11-01.md)「方案作废与现行运维基线」一节，权威说明以该机的 `~/p2p-install/NOTES.txt` 为准。对这类外部基线**不要**经面板驱动页签或下列驱动 API 做安装 / 更换：驱动管线的 `apt-get remove --purge nvidia-*` 不受 `apt-mark hold` 保护，会破坏外部基线；且 apt 管线无法恢复自编译模块等带外配置。
+
+UI 回滚入口已移除（commit 01db8d9；2026-11-04 审计 OPS-14 记录「后端 /deployment/rollback 端点保留未动」），当前回滚仅以下 API / 手工命令路径：
+
+- **驱动回滚**：`POST /api/v1/deployment/rollback`，body `{"target": "driver"}`。后端读取快照中的 `previous_pkg`（`data/deployment_state.json` → `snapshots.driver.previous_pkg`，每次驱动任务启动时自动刷新：取目标机 `dpkg` 在装的 nvidia-driver 包，取不到则沿用上次记录），重新执行完整驱动管线：停 vLLM → purge `nvidia-*` → 安装原包 → 等待重启，重启后自动核验新驱动版本。前置条件：Server Config 已配置 SSH 目标、`previous_pkg` 非空、且该包仍在目标机 `ubuntu-drivers` 可用列表中——任一不满足 API 返回 400（含可读原因）。
+- **vLLM 回滚**：同一端点，body `{"target": "vllm"}`，回退到快照记录的 `previous_version`。
+- 设置了 `VLLM_DASHBOARD_API_KEY` 时，请求需携带 `X-API-Key` 头（见「适配环境」）。
+- **手工回滚**（API 不可用时登录目标机执行）：`sudo apt-get update -y && sudo apt-get install -y <previous_pkg>`，`<previous_pkg>` 即快照记录的包名（形如 `nvidia-driver-615-server-open`）。驱动安装失败时管线已先尝试自动重装该包（自愈）；自愈亦失败会在任务日志中打印上面这条可复制的恢复命令。
+
+风险提示：经面板（或手工）变更目标机驱动后，**操作者须自行记录原基线**（包名 / 版本，以及自编译模块、modprobe 参数等带外配置）；`previous_pkg` 快照只反映 `dpkg` 可见的 nvidia-driver 包，不构成完整基线记录。

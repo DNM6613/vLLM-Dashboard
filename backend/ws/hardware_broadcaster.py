@@ -6,12 +6,20 @@ import time
 
 from fastapi import WebSocket, WebSocketDisconnect
 
-from ..api.hardware import get_gpu_monitor
+# Local hardware probes come from the monitoring layer, not the API layer
+# (layering fix, audit 2026-11-04 D-17): the previous ``..api.hardware``
+# imports made ws depend on api for plain local probes.
 from ..config.remote_client import config_manager
 from ..config.settings import settings
 from ..executor.remote_executor import get_remote_executor
 from ..middleware import ws_api_key_valid, ws_connections_total
 from ..monitor.gpu_metrics import map_nvidia_smi_gpus
+from ..monitor.local_system import (
+    get_cpu_info_local,
+    get_disk_info_local,
+    get_gpu_monitor,
+    get_memory_info_local,
+)
 from ..remote_probe import RemoteProbeTimeout, probe_in_thread
 
 logger = logging.getLogger(__name__)
@@ -36,7 +44,6 @@ def _get_hardware_snapshot():
         except Exception as e:
             logger.error(f"Failed to get remote hardware snapshot: {e}")
             return [], {"cpu": None, "memory": None, "disk": None}
-    from ..api.hardware import get_cpu_info_local, get_disk_info_local, get_memory_info_local
     return _get_gpu_metrics_local(), {
         "cpu": get_cpu_info_local(),
         "memory": get_memory_info_local(),

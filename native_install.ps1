@@ -1,4 +1,4 @@
-
+﻿
 # Audit 2026-10-22 INF-4 (user ruling): renamed from deploy.ps1 — this
 # script installs a LOCAL NATIVE uvicorn instance (venv + local static\).
 # It is NOT the production path; the production docker deploy is
@@ -44,7 +44,10 @@ if (Test-Path "venv") {
 Write-Host "`n[3/5] 安装依赖..." -ForegroundColor Yellow
 & ".\venv\Scripts\Activate.ps1"
 python -m pip install --upgrade pip
-pip install -r requirements.txt
+# Audit 2026-11-04 D-32: locked + hash-verified install (Dockerfile/CI
+# posture) — the `>=`-floor requirements.txt let the native track drift
+# from the pinned container track.
+pip install --require-hashes -r requirements-lock.txt
 
 if ($LASTEXITCODE -eq 0) {
     Write-Host "  ✓ 依赖安装成功" -ForegroundColor Green

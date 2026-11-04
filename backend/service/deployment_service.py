@@ -58,6 +58,8 @@ from .deployment_common import (
     _resolve_venv_path,
     _suggest_error,
     _validate_venv_name,
+    mirror_host_is_reserved,
+    validate_mirror_url,
 )
 from .deployment_entry import (
     _require_remote,
@@ -131,6 +133,7 @@ __all__ = [
     "config_manager",
     "driver_max_cuda",
     "get_remote_executor",
+    "mirror_host_is_reserved",
     "reconcile_driver_task",
     "start_cuda_task",
     "start_driver_task",
@@ -138,6 +141,7 @@ __all__ = [
     "start_rollback_driver",
     "start_rollback_vllm",
     "start_vllm_task",
+    "validate_mirror_url",
 ]
 
 # Module singletons (deployment_state first: the task manager's history

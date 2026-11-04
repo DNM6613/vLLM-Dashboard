@@ -50,6 +50,8 @@ curl -fsSL https://cdn.jsdelivr.net/gh/DNM6613/vLLM-Dashboard@master/install.ps1
 
 On machines without GitHub access (e.g. intranet hosts), point `VLLM_DASHBOARD_REPO` at a reachable source mirror, then fetch the install script from that mirror.
 
+Integrity: the installer verifies the tarball SHA256 — against the `Archive-Sha256` response header when the source provides one (GitHub does), otherwise against the `VLLM_DASHBOARD_SHA256` environment variable; with neither available the install aborts instead of skipping the check (audit 2026-11-04 D-05).
+
 Docker remote deploy: `tools/server_deploy.py` packages the app locally, uploads it, builds the Docker image on the target, and swaps the container. Set the three required variables, then run:
 
 ```bash
@@ -74,3 +76,5 @@ bash start.sh   # Linux / macOS
 ```
 
 Open http://localhost:5174 in your browser.
+
+Driver baseline and rollback on managed servers (operational procedure, Chinese): [README-CN.md — 驱动基线与回滚](README-CN.md#驱动基线与回滚).

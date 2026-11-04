@@ -1,4 +1,4 @@
-import { Settings, Save, Loader2 } from 'lucide-react';
+import { Settings, Save, Loader2, AlertCircle } from 'lucide-react';
 import { useLayoutEffect, useRef, type RefObject } from 'react';
 import { useI18n } from '../../i18n/context';
 import { Button } from '../ui/Button';
@@ -13,6 +13,9 @@ interface LaunchConfigModalProps {
   onEnvVarsChange: (value: string) => void;
   onSave: () => void;
   saving: boolean;
+  /** Audit 2026-11-04 D-21: error from a failed save — the modal stays
+   *  open so the user sees the config was NOT persisted. */
+  error?: string | null;
   onClose: () => void;
 }
 
@@ -28,7 +31,7 @@ function useAutoResize(ref: RefObject<HTMLTextAreaElement | null>, value: string
   }, [ref, value]);
 }
 
-export function LaunchConfigModal({ modelName, modelPath, command, onCommandChange, envVars, onEnvVarsChange, onSave, saving, onClose }: LaunchConfigModalProps) {
+export function LaunchConfigModal({ modelName, modelPath, command, onCommandChange, envVars, onEnvVarsChange, onSave, saving, error, onClose }: LaunchConfigModalProps) {
   const { t } = useI18n();
   const envVarsRef = useRef<HTMLTextAreaElement | null>(null);
   const commandRef = useRef<HTMLTextAreaElement | null>(null);
@@ -75,6 +78,12 @@ export function LaunchConfigModal({ modelName, modelPath, command, onCommandChan
           placeholder="vllm serve /path/to/model --max-model-len 32768 --gpu-memory-utilization 0.92"
         />
       </div>
+      {error && (
+        <div className="mt-3 flex items-center gap-2 text-xs text-danger" role="alert">
+          <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+          <span>{error}</span>
+        </div>
+      )}
     </Modal>
   );
 }

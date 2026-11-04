@@ -340,7 +340,15 @@ class TestSubmitRunsPipelineInStopWindow(unittest.TestCase):
 class TestServerDeployRunFailureRollback(unittest.TestCase):
     """audit 2026-10-23 E-1: after the old container is removed, a failed
     docker run (rc != 0), an SSH break mid-run, or a broken health gate
-    must roll the previous image back instead of leaving the port dark."""
+    must roll the previous image back instead of leaving the port dark.
+
+    Stub note (audit 2026-11-04 D-33/D-41/D-42): the deploy sequence gained
+    an upload sha256 gate, a --build-arg fingerprint, a data-dir uid probe
+    and a watcher sync. The fakes below answer those probes with the
+    stubbed hash/size so the sequence under test (run + rollback) is
+    reached; every rollback assertion below is unchanged."""
+
+    _FAKE_SHA = "f" * 64
 
     def _fake_remote(self, run_rc=1, run_raises=False):
         """Simulate the remote command sequence of a deployment."""
@@ -350,6 +358,9 @@ class TestServerDeployRunFailureRollback(unittest.TestCase):
             calls.append(cmd)
             if cmd.startswith("docker inspect"):
                 return 0, "vllm-dashboard:OLD\n", ""
+            # D-33 upload verification / D-42 watcher sync sha probes
+            if "sha256sum" in cmd:
+                return 0, self._FAKE_SHA + "\n", ""
             if "docker build" in cmd or cmd.startswith("rm -rf") or "mkdir -p" in cmd:
                 return 0, "built\n", ""
             if "docker stop" in cmd or "docker ps -a --filter" in cmd:
@@ -369,12 +380,18 @@ class TestServerDeployRunFailureRollback(unittest.TestCase):
 
     def _run_deploy(self, fake, image="vllm-dashboard:NEW"):
         c = mock.MagicMock()
+        # D-33: the upload verification reads the (patched, never created)
+        # tar's hash + its remote size — stub both (same 290688 B the
+        # size print uses) so the gate passes through to the sequence
+        # under test.
+        c.open_sftp.return_value.stat.return_value.st_size = 290688
         buf = io.StringIO()
         # getsize is patched too: _run_deploy prints the tar size straight
         # from the (patched, never created) file — the test must not depend
         # on a leftover _server_deploy.tar in the repo root.
         with mock.patch.object(sd, "remote", fake), \
                 mock.patch.object(sd, "build_tar"), \
+                mock.patch.object(sd, "_sha256_file", return_value=self._FAKE_SHA), \
                 mock.patch.object(sd.os.path, "getsize", return_value=290688), \
                 mock.patch.object(sd.time, "sleep"), \
                 redirect_stdout(buf):
@@ -412,14 +429,20 @@ class TestServerDeployRunFailureRollback(unittest.TestCase):
         def fake_remote(c, cmd, timeout=120):
             if cmd.startswith("docker inspect"):
                 return 0, "\n", ""
+            # D-33 upload sha probe (must match the stubbed local hash or
+            # the deploy aborts before reaching the run under test)
+            if "sha256sum" in cmd:
+                return 0, self._FAKE_SHA + "\n", ""
             if "docker run" in cmd:
                 return 1, "", ""
             return 0, "", ""
 
         c = mock.MagicMock()
+        c.open_sftp.return_value.stat.return_value.st_size = 290688
         buf = io.StringIO()
         with mock.patch.object(sd, "remote", fake_remote), \
                 mock.patch.object(sd, "build_tar"), \
+                mock.patch.object(sd, "_sha256_file", return_value=self._FAKE_SHA), \
                 mock.patch.object(sd.os.path, "getsize", return_value=290688), \
                 mock.patch.object(sd.time, "sleep"), \
                 redirect_stdout(buf), self.assertRaises(SystemExit) as cm:

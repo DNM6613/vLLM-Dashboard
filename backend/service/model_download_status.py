@@ -246,15 +246,11 @@ def _compute_download_status(log_file: str, repo: str = "", save_path: str = "",
 
     _ms._dl_growth.pop(log_file, None)
 
-    if complete_marker:
-        return {
-            "status": "complete",
-            "log": log_content,
-            "size_bytes": size_bytes,
-            "total_size": total_size,
-            "message": "Download complete"
-        }
-
+    # audit 2026-11-04 D-08: a fatal error must win over the completion marker.
+    # HF's own failure lines carry the snapshot cache path (e.g.
+    # "OSError: Consistency check failed: .../models--org--repo/snapshots/<sha>"),
+    # which arms BOTH the marker and the fatal detector — the fatal check runs
+    # first, or a failed download is reported as "complete".
     if has_fatal_error:
         reason_lines = [
             line.strip() for line in log_content.split("\n")
@@ -271,6 +267,15 @@ def _compute_download_status(log_file: str, repo: str = "", save_path: str = "",
             "total_size": total_size,
             "message": "Download failed",
             "reason": reason
+        }
+
+    if complete_marker:
+        return {
+            "status": "complete",
+            "log": log_content,
+            "size_bytes": size_bytes,
+            "total_size": total_size,
+            "message": "Download complete"
         }
 
     # Process exited with no completion marker and no detected fatal error:

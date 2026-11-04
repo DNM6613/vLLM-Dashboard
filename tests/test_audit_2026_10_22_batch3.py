@@ -53,9 +53,23 @@ class _MgrTestCase(unittest.TestCase):
             LOG_DIR=os.path.join(self.tmp.name, "logs"),
         )
         self._patch.start()
+        # Commit-gate regression (audit 2026-11-04, D-29 family — third
+        # instance): patching the file paths isolates the WRITES, but the
+        # module singleton ds.deployment_state still carries the in-memory
+        # history it loaded from the REAL data/deployment_state.json at
+        # import time, and push_history caps that list at 100 ([-100:]
+        # trim). Once the real file reaches the cap, "history delta"
+        # assertions (before/after len) measure 0 new entries and go red —
+        # the delta no longer reflects this test's own pushes. Rebind the
+        # singleton to a fresh instance so it loads the EMPTY tmp state
+        # file (history == []) and the delta measures this test only.
+        # Restore the original singleton in tearDown. Assertions unchanged.
+        self._orig_state = ds.deployment_state
+        ds.deployment_state = ds.DeploymentState()
 
     def tearDown(self):
         self._patch.stop()
+        ds.deployment_state = self._orig_state
         self.tmp.cleanup()
 
 
@@ -325,47 +339,13 @@ class TestDocsEndpointsClosed(unittest.TestCase):
         self.assertIsNone(app.openapi_url)
 
 
-class TestCredentialBodyGate(unittest.TestCase):
-    """SEC-2: the launch-config body can carry --api-key / VLLM_API_KEY —
-    it must not enter the access log that the connections panel serves
-    verbatim."""
-
-    def test_launch_config_is_a_credential_path(self):
-        from backend.middleware import _CREDENTIAL_BODY_PATHS
-        self.assertIn("/api/v1/models/launch-config", _CREDENTIAL_BODY_PATHS)
-        self.assertIn("/api/v1/config/server", _CREDENTIAL_BODY_PATHS)
-
-    def test_launch_config_body_not_captured(self):
-        from starlette.requests import Request
-        from starlette.responses import JSONResponse
-
-        from backend.middleware import request_log_middleware
-        from backend.service.request_log import request_log
-
-        body = b'{"start_command": "vllm serve --api-key SECRET"}'
-
-        async def receive():
-            return {"type": "http.request", "body": body, "more_body": False}
-
-        scope = {
-            "type": "http", "method": "POST",
-            "path": "/api/v1/models/launch-config",
-            "headers": [(b"content-length", str(len(body)).encode())],
-            "client": ("1.2.3.4", 1234),
-        }
-        request = Request(scope, receive)
-
-        async def call_next(req):
-            return JSONResponse({"ok": True})
-
-        request_log.reset()
-        try:
-            asyncio.run(request_log_middleware(request, call_next))
-            rows = request_log.requests_for("1.2.3.4")
-            self.assertEqual(len(rows), 1)
-            self.assertIsNone(rows[0]["body"])
-        finally:
-            request_log.reset()
+# audit 2026-11-04 D-14 (F-ARCH-05): the TestCredentialBodyGate class (the
+# 2026-10-22 SEC-2 lock) is removed together with the request_log middleware
+# it exercised — no request body is captured into any log anymore, so the
+# per-path credential-body exclusion the class asserted on no longer exists
+# as a code path. The security property it protected (server-config /
+# launch-config bodies never reaching a panel-served log) now holds
+# structurally: there is simply no body capture left to leak from.
 
 
 if __name__ == "__main__":
