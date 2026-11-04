@@ -400,6 +400,7 @@
 - **最终独立复跑（不采信实现方数字）**：pytest **635 passed / 2 xfailed / 0 failed**；ruff `backend/ tests/ tools/` All checks passed；前端 tsc -b / lint 0 errors（3 既有 warning）/ vitest 174 passed / vite build 绿；3 个 .ps1 PARSE_OK + BOM（efbbbf）；bash -n 全过
 - **2 条残留 xfail 不变**：均为 /docs 鉴权（B1 历史遗留，非本轮范围）；D-13 xfail 本轮摘除转普通回归锁
 - **提交门禁红灯发现与修复（D-29 家族第三实例）**：提交前门禁复跑 `test_audit_2026_10_22_batch3.py::TestSupersedeAwaitingDriver::test_lingering_awaiting_tasks_are_failed` 转红（history delta 0≠2，单独跑绿）——`_MgrTestCase` 基类只 patch 文件路径（STATE_FILE/DATA_DIR），内存单例 `deployment_state` 的 history 仍是 import 期自真实 `data/deployment_state.json` 加载的存量，`push_history` 100 条封顶（`[-100:]` trim）→ 真实文件达上限后 delta 恒 0。修复：setUp 将单例重绑到空 tmp 状态的 `DeploymentState()`（tearDown 还原），**断言零改动**；全量复跑×2 绿。属 D-04/D-29 同类隔离缺口的潜在实例，由真实 data 文件 history 逼近 100 条上限触发
+- **D-07 paramiko 5.x policy API 回归（部署前发现，部署链内修复）**：TOFU probe 首跑 known_hosts 恒 0 字节（无指纹行）——host key 回调从未触发。最小复现证实 paramiko 5.1.0 以 `missing_host_key(client, hostkey_name, key)` 调用策略（client.py L448），2.x 遗留名 `check_host_key(hostname, key)` 不再存在；只定义遗留名的策略**静默失效**（基类默认接受一切未知 key）→ 部署工具 strict/TOFU 机制整体失效（D-07 洞重开）；后端 `ssh.py` 的 `_RecordingHostKeyPolicy.missing_host_key(self, client, key, server_hostname)` 参数序亦反（首连未记录主机时握手内 AttributeError，known host 不走回调路径故潜伏）。教训：①「测试锁定实现形状而非库契约」是系统性风险（batch1 既有 fake 按错误参数序调用且注释引用 L448——同步触发语义对、参数序错）；② D-07 轮一「paramiko 本地 4 分支验证」直接调方法名、未走 paramiko 实际调用路径，且未留 committed 回归锁。修复：工具策略改名新签名（strict/TOFU 逻辑体不变）+ 后端参数序修正 + batch1 fake 同步修正 + 新建 committed 回归锁 `tests/test_audit_2026_11_04_host_key_policy.py`（3 用例：strict 拒未知 key / TOFU 持久化并打印 SHA256 指纹 / 持久化失败抛 SSHException）；门禁 642 passed / 2 xfailed
 
 ### 15.3 运维提示（修复轮三新增）
 
@@ -417,3 +418,12 @@
 - **start.ps1 的 D-35 同构面**：ps1 侧 timeout-continue / ReadKey 内联模式未列审计 spec（OPS-08 仅点名 start.sh），维持残余
 - **D-41/D-44 容器端行为**：本地无 docker，最终以 CI docker job 验证
 - **45 项缺陷全部有处置**：44 项已修复/已锁定，1 项（D-36）已裁决接受——**无剩余待裁决项**
+
+### 15.5 部署链执行记录（2026-11-04，目标 10.131.1.9）
+
+- **门禁复跑 + commit + push**：全量 pytest 642 passed / 2 xfailed；ruff `backend/ tests/ tools/` 全绿；commit `4fbf553`（4 文件：工具策略改名 + 后端参数序 + batch1 fake + 新回归锁）；工具 `push()`（line gate + worktree 干净断言）→ gitea master `PUSH_OK`
+- **TOFU 首连落盘**：`data/ssh_known_hosts` 由 0 字节 → 93 字节（ssh-ed25519，10.131.1.9）；指纹 `SHA256:bjN/mSwWK6gx6HPI/OOJnEkaFN4DD3z6iDv9d6fKgQ8=`（从落盘文件独立复算一致）；操作员应在目标机 `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` 带外核对
+- **deploy**：`DEPLOY_OK vllm-dashboard:v4fbf553-20261104-171746`（tag = HEAD short + wallclock）；5/5 段全过——tar 330KB / SFTP 上传 sha256 两端核验 / 服务端 docker build / 容器切换 / health gate `HEALTHY`（version 1.3.0，console_sessions=1 活跃会话保持）
+- **verify 7/7**：容器新 tag healthy / /health local=prod=1.3.0 / config-server HTTP 200 / bundle 指纹 `index-CqOGk4bQ.js` 与上传哈希 3cda8cf82ef616ed… 一致 / 模型 unsloth/Qwen3.8-27B-NVFP4 running / http+ssh connected / 日志 traceback=0 error=0
+- **D-42 crontab**：deploy 输出确认目标机 crontab 条目存在（15.3-4 的人工落实项在本机闭环）
+- **姿态**：生产维持 keyless（D-34 open-auth；`DEPLOY_ALLOW_OPEN_AUTH=1` 显式传入容器 env——D-34 传递链真实环境验证通过）；本次未生成 key 文件，无 D-38 清理项
