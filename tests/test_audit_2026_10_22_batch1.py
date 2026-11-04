@@ -231,12 +231,13 @@ class TestStrictFirstConnect(unittest.TestCase):
                     return self._hk
 
                 def connect(self, host, **_kw):
-                    # paramiko 5.0.0 semantics: the policy callback fires
-                    # synchronously in the connect() call thread
-                    # (paramiko/client.py L448) — exactly the path that
-                    # deadlocked before the REM-1 fix.
+                    # paramiko 5.x semantics: the policy callback fires
+                    # synchronously in the connect() call thread, called as
+                    # missing_host_key(client, hostkey_name, key)
+                    # (paramiko/client.py L448, verified on 5.1.0) — exactly
+                    # the path that deadlocked before the REM-1 fix.
                     if self._policy is not None:
-                        self._policy.missing_host_key(self, FakeKey(), host)
+                        self._policy.missing_host_key(self, host, FakeKey())
 
                 def get_transport(self):
                     return None

@@ -30,8 +30,14 @@ class _RecordingHostKeyPolicy:
     AutoAddPolicy a new host's key stays in memory only, making strict mode
     a no-op."""
 
-    def missing_host_key(self, client: Any, key: Any, server_hostname: str) -> None:
-        client.get_host_keys().add(server_hostname, key.get_name(), key)
+    # paramiko 5.x invokes the policy as
+    # missing_host_key(client, hostkey_name, key) (client.py L448). The
+    # argument order here was previously swapped (key, server_hostname),
+    # which would AttributeError inside the handshake on the FIRST
+    # connection to a not-yet-recorded host (known hosts never reach this
+    # callback, so the bug stayed latent).
+    def missing_host_key(self, client: Any, hostname: str, key: Any) -> None:
+        client.get_host_keys().add(hostname, key.get_name(), key)
         with _KNOWN_HOSTS_LOCK, contextlib.suppress(OSError):
             client.get_host_keys().save(_known_hosts_path())
 

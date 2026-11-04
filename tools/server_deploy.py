@@ -200,7 +200,13 @@ class _DeployHostKeyPolicy(paramiko.MissingHostKeyPolicy):
         self._mode = mode
         self._kh_path = kh_path
 
-    def check_host_key(self, hostname, key) -> None:
+    # paramiko 5.x invokes the policy as missing_host_key(client,
+    # hostkey_name, key) (paramiko/client.py L448, verified on 5.1.0) —
+    # the legacy 2.x check_host_key(hostname, key) callback is GONE; a
+    # policy defining only the legacy name is silently inert (the base
+    # class accepts every unknown key), which is exactly the D-07 hole
+    # this policy exists to close.
+    def missing_host_key(self, client, hostname, key) -> None:
         fp = _host_key_fingerprint(key)
         if self._mode == "strict":
             raise paramiko.SSHException(
