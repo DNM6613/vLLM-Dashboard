@@ -57,15 +57,12 @@ export function DeployEnvModal({ onClose }: DeployEnvModalProps) {
   const stateTask = dep.state?.active_task ?? null;
   const showTask = stateTask && stateTask.status !== 'awaiting_reboot' &&
     (taskActive(stateTask) || isFreshFinished(stateTask));
-  // Localized heading by task kind — the backend title is English jargon
-  // ("Install vLLM (latest)"), which read as a different card on each tab.
+  // One shared card, one heading: "任务进度" for every task kind — the
+  // running task's own step list shows what is being installed. Driver
+  // tasks keep the package name suffix (which package matters there).
   const taskTitle = !stateTask
     ? ''
-    : stateTask.kind === 'driver'
-      ? `${t('Driver task progress')}${stateTask.result?.package ? ` · ${stateTask.result.package}` : ''}`
-      : stateTask.kind === 'cuda'
-        ? t('CUDA task progress')
-        : t('Task progress');
+    : `${t('Task progress')}${stateTask.kind === 'driver' && stateTask.result?.package ? ` · ${stateTask.result.package}` : ''}`;
 
   return (
     <Modal title={t('Environment Deployment')} icon={<Rocket className="w-5 h-5" />} maxWidth="max-w-4xl" hideScrollbar backdrop={false} onClose={onClose}
