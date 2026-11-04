@@ -24,7 +24,14 @@ check_*.py
 .vscode/
 .idea/
 .qwen/
+.qwen_scope_diff.txt
 .workbuddy/
+# Browser-automation / agent tooling scratch (playwright-cli DOM snapshots
+# + console logs, scope-diff dumps): never deliverables, and they must stay
+# out of `git status` under SHIP paths (the deploy push preflight) and of
+# any shipped tar.
+.playwright-cli/
+home.yaml
 *.swp
 *.swo
 
