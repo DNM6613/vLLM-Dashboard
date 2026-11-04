@@ -10,17 +10,6 @@ import { CudaTab } from '../deploy/CudaTab';
 import { VllmTab } from '../deploy/VllmTab';
 import { isFreshFinished, taskActive, TaskPanel } from '../deploy/TaskPanel';
 
-type TabId = 'driver' | 'cuda' | 'vllm';
-
-// Which task kinds each tab surfaces through its own read endpoint — the
-// global banner only shows a task whose kind the current tab does not
-// already render in place, so the same task never appears twice.
-const TAB_KINDS: Record<TabId, string[]> = {
-  driver: ['driver'],
-  cuda: ['cuda'],
-  vllm: ['vllm', 'rollback_vllm'],
-};
-
 interface DeployEnvModalProps {
   onClose: () => void;
 }
@@ -59,16 +48,22 @@ export function DeployEnvModal({ onClose }: DeployEnvModalProps) {
     { id: 'vllm', label: 'vLLM', locked: false },
   ];
 
-  // Global progress banner: the newest deployment task of any kind, shown
-  // while it is in flight (or freshly finished) and the current tab does
-  // not surface it itself. This is what keeps an install visible after the
-  // tab switches — no more blind fire-and-forget installs.
+  // The ONE task progress card of this modal: the newest deployment task of
+  // any kind, always rendered at the very top — above the tab bar — so it
+  // stays in the same spot with the same title no matter which tab is open
+  // (user ruling 2026-11-04: one shared window, one progress card).
   const stateTask = dep.state?.active_task ?? null;
-  const bannerTask =
-    stateTask && (taskActive(stateTask) || isFreshFinished(stateTask)) &&
-    !TAB_KINDS[activeTab].includes(stateTask.kind)
-      ? stateTask
-      : null;
+  const showTask = stateTask && stateTask.status !== 'awaiting_reboot' &&
+    (taskActive(stateTask) || isFreshFinished(stateTask));
+  // Localized heading by task kind — the backend title is English jargon
+  // ("Install vLLM (latest)"), which read as a different card on each tab.
+  const taskTitle = !stateTask
+    ? ''
+    : stateTask.kind === 'driver'
+      ? `${t('Driver task progress')}${stateTask.result?.package ? ` · ${stateTask.result.package}` : ''}`
+      : stateTask.kind === 'cuda'
+        ? t('CUDA task progress')
+        : t('vLLM task progress');
 
   return (
     <Modal title={t('Environment Deployment')} icon={<Rocket className="w-5 h-5" />} maxWidth="max-w-4xl" hideScrollbar backdrop={false} onClose={onClose}
@@ -78,7 +73,15 @@ export function DeployEnvModal({ onClose }: DeployEnvModalProps) {
           <div className="border border-danger/40 bg-danger/10 rounded-lg p-3 text-xs text-danger">{dep.error}</div>
         )}
 
-        {bannerTask && <TaskPanel task={bannerTask} />}
+        {showTask && stateTask && (
+          <TaskPanel
+            task={stateTask}
+            title={taskTitle}
+            successText={stateTask.kind === 'driver' && stateTask.result?.package
+              ? t('Driver {pkg} installed and verified.', { pkg: String(stateTask.result.package) })
+              : undefined}
+          />
+        )}
 
         {/* tabs */}
         <div className="flex gap-1 border-b border-border">

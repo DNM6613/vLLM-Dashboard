@@ -118,8 +118,8 @@ export interface DeployState {
   current_driver_major: number | null;
   pending_driver_task: { id: string; package: string; status: string } | null;
   // Newest deployment task of any kind (any status) + log tail — the
-  // modal renders it as a global progress banner on tabs that do not
-  // surface the task themselves.
+  // modal renders it as the ONE task progress card at the top, above the
+  // tab bar, shared by all three tabs.
   active_task?: DeployTask | null;
   // The server the deployment modal operates on (badge above the tabs).
   target?: { host: string; ssh_port: number; ssh_username: string } | null;

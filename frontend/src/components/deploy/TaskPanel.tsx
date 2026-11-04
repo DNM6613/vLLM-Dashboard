@@ -47,9 +47,9 @@ interface TaskPanelProps {
 
 /**
  * In-place deployment task progress card: step list, live log tail,
- * error + suggestion on failure. Shared by the driver / CUDA / vLLM
- * tabs and the modal-wide banner — the replacement for the removed
- * task center (audit 2026-10-20 P3-8).
+ * error + suggestion on failure. Rendered ONCE by DeployEnvModal above
+ * the tab bar (the replacement for the removed task center, audit
+ * 2026-10-20 P3-8) — the tabs no longer render their own copies.
  */
 export function TaskPanel({ task, title, successText }: TaskPanelProps) {
   const { t } = useI18n();

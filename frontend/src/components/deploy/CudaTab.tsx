@@ -3,7 +3,7 @@ import { Lock, XCircle } from 'lucide-react';
 import type { CudaInfo } from '../../api/deployment';
 import { useI18n } from '../../i18n/context';
 import { Button } from '../ui/Button';
-import { isFreshFinished, taskActive, TaskPanel } from './TaskPanel';
+import { taskActive } from './TaskPanel';
 
 interface CudaTabProps {
   locked: boolean;
@@ -58,11 +58,6 @@ export function CudaTab({
 
   return (
     <div className="space-y-3">
-      {/* In-place install progress: steps, live log tail, error + suggestion. */}
-      {info.active_task && (taskActive(info.active_task) || isFreshFinished(info.active_task)) && (
-        <TaskPanel task={info.active_task} title={t('CUDA task progress')} />
-      )}
-
       {info.versions_source === 'fallback' && (
         <div className="text-xs text-warning">
           {t('NVIDIA repo query failed — showing the built-in version list')}
