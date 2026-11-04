@@ -375,7 +375,7 @@ export const ZH: Record<string, string> = {
   'Install target driver': '安装目标驱动',
   'Wait for reboot': '等待重启',
   'Driver task progress': '驱动任务进度',
-  'vLLM task progress': 'vLLM 任务进度',
+  'Task progress': '任务进度',
   'CUDA task progress': 'CUDA 任务进度',
   'Installing…': '安装中…',
   'Installing CUDA…': '安装 CUDA 中…',

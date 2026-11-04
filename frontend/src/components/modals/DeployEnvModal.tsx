@@ -65,7 +65,7 @@ export function DeployEnvModal({ onClose }: DeployEnvModalProps) {
       ? `${t('Driver task progress')}${stateTask.result?.package ? ` · ${stateTask.result.package}` : ''}`
       : stateTask.kind === 'cuda'
         ? t('CUDA task progress')
-        : t('vLLM task progress');
+        : t('Task progress');
 
   return (
     <Modal title={t('Environment Deployment')} icon={<Rocket className="w-5 h-5" />} maxWidth="max-w-4xl" hideScrollbar backdrop={false} onClose={onClose}
