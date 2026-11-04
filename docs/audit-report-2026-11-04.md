@@ -422,7 +422,8 @@
 ### 15.5 部署链执行记录（2026-11-04，目标 10.131.1.9）
 
 - **门禁复跑 + commit + push**：全量 pytest 642 passed / 2 xfailed；ruff `backend/ tests/ tools/` 全绿；commit `4fbf553`（4 文件：工具策略改名 + 后端参数序 + batch1 fake + 新回归锁）；工具 `push()`（line gate + worktree 干净断言）→ gitea master `PUSH_OK`
-- **TOFU 首连落盘**：`data/ssh_known_hosts` 由 0 字节 → 93 字节（ssh-ed25519，10.131.1.9）；指纹 `SHA256:bjN/mSwWK6gx6HPI/OOJnEkaFN4DD3z6iDv9d6fKgQ8=`（从落盘文件独立复算一致）；操作员应在目标机 `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` 带外核对
+- **TOFU 首连落盘**：`data/ssh_known_hosts` 由 0 字节 → 93 字节（ssh-ed25519，10.131.1.9）；指纹 `SHA256:bjN/mSwWK6gx6HPI/OOJnEkaFN4DD3z6iDv9d6fKgQ8=`（从落盘文件独立复算一致）
+- **带外核对已闭环（2026-11-04 17:35）**：操作员在目标机执行 `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` → `256 SHA256:bjN/mSwWK6gx6HPI/OOJnEkaFN4DD3z6iDv9d6fKgQ8 root@server (ED25519)`，与落盘指纹逐字符一致——此后所有连接走 strict 模式，host key 变更即 `HOST_KEY_CHANGED` 拒连
 - **deploy**：`DEPLOY_OK vllm-dashboard:v4fbf553-20261104-171746`（tag = HEAD short + wallclock）；5/5 段全过——tar 330KB / SFTP 上传 sha256 两端核验 / 服务端 docker build / 容器切换 / health gate `HEALTHY`（version 1.3.0，console_sessions=1 活跃会话保持）
 - **verify 7/7**：容器新 tag healthy / /health local=prod=1.3.0 / config-server HTTP 200 / bundle 指纹 `index-CqOGk4bQ.js` 与上传哈希 3cda8cf82ef616ed… 一致 / 模型 unsloth/Qwen3.8-27B-NVFP4 running / http+ssh connected / 日志 traceback=0 error=0
 - **D-42 crontab**：deploy 输出确认目标机 crontab 条目存在（15.3-4 的人工落实项在本机闭环）
