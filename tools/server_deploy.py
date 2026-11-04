@@ -64,6 +64,11 @@ def _validate_env_inputs() -> None:
     # wget --header command — whitespace / quotes / $( ) would break or
     # inject. Restrict to URL-safe token chars (+ dot / tilde / plus).
     check("DEPLOY_API_KEY", API_KEY, r"[A-Za-z0-9._~+\-]+")
+    # D-34 open-auth confirmation: strict "1" only (same semantics as
+    # settings.py) — any other value is a typo, not a confirmation, and
+    # would be silently dropped by the backend anyway.
+    check("DEPLOY_ALLOW_OPEN_AUTH",
+          os.environ.get("DEPLOY_ALLOW_OPEN_AUTH", ""), r"(1)?")
     check("DEPLOY_HEALTH_ATTEMPTS",
           os.environ.get("DEPLOY_HEALTH_ATTEMPTS", "6"), r"[0-9]+")
     check("DEPLOY_HEALTH_INTERVAL",
@@ -459,10 +464,23 @@ def run_container_cmd(image: str, api_key_arg: str) -> str:
     # empty = official sources). The intranet dev host needs the mirrors.
     # Audit 2026-10-23 E-4: cap the container log (it was unbounded — the
     # rollback path reruns this same command, so it is covered too).
+    # Audit 2026-11-04 D-34 (follow-up): the new image's main() refuses to
+    # start keyless unless DEPLOY_ALLOW_OPEN_AUTH=1 is in the container
+    # env. The tool used to only PRINT advice — the operator's explicit
+    # confirmation had no delivery path into the container. Now it is
+    # carried when set locally at deploy time and no key is configured.
+    # With a key the flag is a no-op (auth is enforced) and must not be
+    # passed — no confusing double posture in docker inspect.
+    open_auth_arg = (
+        "-e DEPLOY_ALLOW_OPEN_AUTH=1 "
+        if not API_KEY
+        and os.environ.get("DEPLOY_ALLOW_OPEN_AUTH") == "1" else ""
+    )
     return (
         f"docker run -d --name {CONTAINER} --network host --restart always "
         f"--log-opt max-size=50m --log-opt max-file=5 "
-        f"-v {DATA_VOL} {api_key_arg}-e API_HOST=0.0.0.0 -e API_PORT={API_PORT} "
+        f"-v {DATA_VOL} {api_key_arg}{open_auth_arg}"
+        f"-e API_HOST=0.0.0.0 -e API_PORT={API_PORT} "
         f"-e STATIC_DIR=/app/static "
         f"-e HF_ENDPOINT=https://hf-mirror.com "
         f"-e PIP_INDEX_URL=https://mirrors.aliyun.com/pypi/simple/ {image}"
