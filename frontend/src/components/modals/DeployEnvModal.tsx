@@ -10,6 +10,8 @@ import { CudaTab } from '../deploy/CudaTab';
 import { VllmTab } from '../deploy/VllmTab';
 import { isFreshFinished, taskActive, TaskPanel } from '../deploy/TaskPanel';
 
+type TabId = 'driver' | 'cuda' | 'vllm';
+
 interface DeployEnvModalProps {
   onClose: () => void;
 }
