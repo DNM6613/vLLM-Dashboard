@@ -115,17 +115,18 @@ export function VllmTab({
 
   return (
     <div className="space-y-3">
+      {/* In-place install progress: steps, live log tail, error + suggestion.
+          Finished outcomes stay visible for a day (same window as the driver
+          tab) so a failure is never a silent flash. First element in the tab
+          — same position as the driver / CUDA tabs. */}
+      {info.active_task && (taskActive(info.active_task) || isFreshFinished(info.active_task)) && (
+        <TaskPanel task={info.active_task} title={t('vLLM task progress')} />
+      )}
+
       {info.vllm_version && (
         <div className="text-xs text-text-muted">
           {t('Currently installed: vLLM {version}', { version: info.vllm_version })}
         </div>
-      )}
-
-      {/* In-place install progress: steps, live log tail, error + suggestion.
-          Finished outcomes stay visible for a day (same window as the driver
-          tab) so a failure is never a silent flash. */}
-      {info.active_task && (taskActive(info.active_task) || isFreshFinished(info.active_task)) && (
-        <TaskPanel task={info.active_task} title={t('vLLM task progress')} />
       )}
 
       {/* version + download source — one row. Picking the newest listed

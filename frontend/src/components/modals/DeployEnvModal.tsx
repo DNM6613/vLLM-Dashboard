@@ -4,7 +4,6 @@ import {
 } from 'lucide-react';
 import { useI18n } from '../../i18n/context';
 import { Modal } from '../ui/Modal';
-import { Button } from '../ui/Button';
 import { useDeployment } from '../../hooks/useDeployment';
 import { DriverTab } from '../deploy/DriverTab';
 import { CudaTab } from '../deploy/CudaTab';
@@ -73,9 +72,6 @@ export function DeployEnvModal({ onClose }: DeployEnvModalProps) {
 
   return (
     <Modal title={t('Environment Deployment')} icon={<Rocket className="w-5 h-5" />} maxWidth="max-w-4xl" hideScrollbar backdrop={false} onClose={onClose}
-      footer={
-        <Button onClick={onClose}>{t('Close')}</Button>
-      }
     >
       <div className="space-y-4">
         {dep.error && (

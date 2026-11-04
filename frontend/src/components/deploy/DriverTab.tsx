@@ -62,6 +62,20 @@ export function DriverTab({ data, picked, onPick, onApply, onReboot, busy }: Dri
 
   return (
     <div className="space-y-3">
+      {/* In-place install progress: steps, live log tail, error + suggestion.
+          First element in the tab — same position as the CUDA / vLLM tabs. */}
+      {data.active_task && data.active_task.status !== 'awaiting_reboot' &&
+        (data.active_task.status === 'queued' || data.active_task.status === 'running' ||
+          isFreshFinished(data.active_task)) && (
+        <TaskPanel
+          task={data.active_task}
+          title={`${t('Driver task progress')}${data.active_task.result?.package ? ` · ${data.active_task.result.package}` : ''}`}
+          successText={data.active_task.result?.package
+            ? t('Driver {pkg} installed and verified.', { pkg: String(data.active_task.result.package) })
+            : undefined}
+        />
+      )}
+
       <div className="text-xs text-text-muted">
         {t('Detected GPU: {gpus}', { gpus: data.gpu_models.join(', ') || t('none') })}
       </div>
@@ -80,18 +94,6 @@ export function DriverTab({ data, picked, onPick, onApply, onReboot, busy }: Dri
             </div>
           </div>
         </div>
-      )}
-
-      {data.active_task && data.active_task.status !== 'awaiting_reboot' &&
-        (data.active_task.status === 'queued' || data.active_task.status === 'running' ||
-          isFreshFinished(data.active_task)) && (
-        <TaskPanel
-          task={data.active_task}
-          title={`${t('Driver task progress')}${data.active_task.result?.package ? ` · ${data.active_task.result.package}` : ''}`}
-          successText={data.active_task.result?.package
-            ? t('Driver {pkg} installed and verified.', { pkg: String(data.active_task.result.package) })
-            : undefined}
-        />
       )}
 
       <div className="border border-border rounded-lg overflow-hidden">
