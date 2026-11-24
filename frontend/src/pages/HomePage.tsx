@@ -18,8 +18,7 @@ import { SoftwareVersionBadges } from '../components/hardware/SoftwareVersionBad
 import { ConsolePanel } from '../components/console/ConsolePanel';
 import { ModelList } from '../components/model/ModelList';
 import { ModelStatusCard } from '../components/model/ModelStatusCard';
-import { ServerConfigModal } from '../components/modals/ServerConfigModal';
-import { DeployEnvModal } from '../components/modals/DeployEnvModal';
+import { ServerConfigDeployDock } from '../components/modals/ServerConfigDeployDock';
 import { DownloadModal } from '../components/modals/DownloadModal';
 import { LaunchConfigModal } from '../components/modals/LaunchConfigModal';
 import { BenchmarkModal } from '../components/modals/BenchmarkModal';
@@ -325,19 +324,20 @@ export function HomePage() {
         </div>
       </div>
 
-      {showServerConfig && (
-        <ServerConfigModal
+      {(showServerConfig || showDeployEnv) && (
+        <ServerConfigDeployDock
+          configOpen={showServerConfig}
+          deployOpen={showDeployEnv}
           config={serverConfig}
           onConfigChange={setServerConfig}
           onSave={handleSaveConfig}
           saving={savingConfig}
           message={configMessage}
-          onClose={() => setShowServerConfig(false)}
           onOpenDeployEnv={() => setShowDeployEnv(true)}
+          onCloseDeployEnv={() => setShowDeployEnv(false)}
+          onCloseAll={() => { setShowServerConfig(false); setShowDeployEnv(false); }}
         />
       )}
-
-      {showDeployEnv && <DeployEnvModal onClose={() => setShowDeployEnv(false)} />}
 
       {showDownloadModal && (
         <DownloadModal

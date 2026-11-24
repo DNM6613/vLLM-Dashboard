@@ -12,11 +12,13 @@ import { isFreshFinished, taskActive, TaskPanel } from '../deploy/TaskPanel';
 
 type TabId = 'driver' | 'cuda' | 'vllm';
 
-interface DeployEnvModalProps {
-  onClose: () => void;
-}
-
-export function DeployEnvModal({ onClose }: DeployEnvModalProps) {
+/**
+ * Dialog body of the environment-deployment panel. Rendered either inside
+ * the standalone Modal (DeployEnvModal) or the docked right slot
+ * (ServerConfigDeployDock), which owns the header row. The hooks here poll
+ * the server every 5s, so the slot keeps this unmounted while collapsed.
+ */
+export function DeployEnvPanel() {
   const { t } = useI18n();
   const dep = useDeployment(true);
   const [activeTab, setActiveTab] = useState<TabId>('driver');
@@ -65,76 +67,87 @@ export function DeployEnvModal({ onClose }: DeployEnvModalProps) {
     : `${t('Task progress')}${stateTask.kind === 'driver' && stateTask.result?.package ? ` · ${stateTask.result.package}` : ''}`;
 
   return (
+    <div className="space-y-4">
+      {dep.error && (
+        <div className="border border-danger/40 bg-danger/10 rounded-lg p-3 text-xs text-danger">{dep.error}</div>
+      )}
+
+      {showTask && stateTask && (
+        <TaskPanel
+          task={stateTask}
+          title={taskTitle}
+          successText={stateTask.kind === 'driver' && stateTask.result?.package
+            ? t('Driver {pkg} installed and verified.', { pkg: String(stateTask.result.package) })
+            : undefined}
+        />
+      )}
+
+      {/* tabs */}
+      <div className="flex gap-1 border-b border-border">
+        {TABS.map((tab) => (
+          <button
+            key={tab.id}
+            onClick={() => setActiveTab(tab.id)}
+            className={`flex items-center gap-1.5 px-4 py-2 text-sm rounded-t-lg border border-b-0 transition-colors ${
+              activeTab === tab.id
+                ? 'border-border bg-bg-card text-text'
+                : 'border-transparent text-text-muted hover:text-text'
+            }`}
+          >
+            {tab.id === 'driver' ? <Box className="w-3.5 h-3.5" /> : tab.id === 'cuda' ? <CpuIcon /> : <Wrench className="w-3.5 h-3.5" />}
+            {tab.label}
+            {tab.locked && <span className="text-[10px] text-warning">{t('locked')}</span>}
+          </button>
+        ))}
+      </div>
+
+      {activeTab === 'driver' && (
+        <DriverTab
+          data={dep.drivers}
+          picked={driverPick}
+          onPick={setDriverPick}
+          onApply={dep.handleApplyDriver}
+          onReboot={dep.handleReboot}
+          busy={dep.busy}
+        />
+      )}
+      {activeTab === 'cuda' && (
+        <CudaTab
+          locked={cudaLocked}
+          info={dep.cuda}
+          pickedVersion={cudaPick}
+          onPickVersion={setCudaPick}
+          installSystem={cudaInstallSystem}
+          onApply={dep.handleCuda}
+          busy={dep.busy}
+        />
+      )}
+      {activeTab === 'vllm' && (
+        <VllmTab
+          info={dep.vllm}
+          cudaVersion={cudaInstallSystem ? (cudaPick || (dep.state?.selected.cuda ?? '')) : ''}
+          cudaInstallSystem={cudaInstallSystem}
+          currentToolkit={dep.cuda?.current_toolkit ?? ''}
+          pypiMirror={dep.state?.mirrors.pypi ?? ''}
+          onSaveMirror={dep.handleMirrors}
+          onApply={dep.handleVllm}
+          busy={dep.busy}
+        />
+      )}
+    </div>
+  );
+}
+
+interface DeployEnvModalProps {
+  onClose: () => void;
+}
+
+export function DeployEnvModal({ onClose }: DeployEnvModalProps) {
+  const { t } = useI18n();
+  return (
     <Modal title={t('Environment Deployment')} icon={<Rocket className="w-5 h-5" />} maxWidth="max-w-4xl" hideScrollbar backdrop={false} onClose={onClose}
     >
-      <div className="space-y-4">
-        {dep.error && (
-          <div className="border border-danger/40 bg-danger/10 rounded-lg p-3 text-xs text-danger">{dep.error}</div>
-        )}
-
-        {showTask && stateTask && (
-          <TaskPanel
-            task={stateTask}
-            title={taskTitle}
-            successText={stateTask.kind === 'driver' && stateTask.result?.package
-              ? t('Driver {pkg} installed and verified.', { pkg: String(stateTask.result.package) })
-              : undefined}
-          />
-        )}
-
-        {/* tabs */}
-        <div className="flex gap-1 border-b border-border">
-          {TABS.map((tab) => (
-            <button
-              key={tab.id}
-              onClick={() => setActiveTab(tab.id)}
-              className={`flex items-center gap-1.5 px-4 py-2 text-sm rounded-t-lg border border-b-0 transition-colors ${
-                activeTab === tab.id
-                  ? 'border-border bg-bg-card text-text'
-                  : 'border-transparent text-text-muted hover:text-text'
-              }`}
-            >
-              {tab.id === 'driver' ? <Box className="w-3.5 h-3.5" /> : tab.id === 'cuda' ? <CpuIcon /> : <Wrench className="w-3.5 h-3.5" />}
-              {tab.label}
-              {tab.locked && <span className="text-[10px] text-warning">{t('locked')}</span>}
-            </button>
-          ))}
-        </div>
-
-        {activeTab === 'driver' && (
-          <DriverTab
-            data={dep.drivers}
-            picked={driverPick}
-            onPick={setDriverPick}
-            onApply={dep.handleApplyDriver}
-            onReboot={dep.handleReboot}
-            busy={dep.busy}
-          />
-        )}
-        {activeTab === 'cuda' && (
-          <CudaTab
-            locked={cudaLocked}
-            info={dep.cuda}
-            pickedVersion={cudaPick}
-            onPickVersion={setCudaPick}
-            installSystem={cudaInstallSystem}
-            onApply={dep.handleCuda}
-            busy={dep.busy}
-          />
-        )}
-        {activeTab === 'vllm' && (
-          <VllmTab
-            info={dep.vllm}
-            cudaVersion={cudaInstallSystem ? (cudaPick || (dep.state?.selected.cuda ?? '')) : ''}
-            cudaInstallSystem={cudaInstallSystem}
-            currentToolkit={dep.cuda?.current_toolkit ?? ''}
-            pypiMirror={dep.state?.mirrors.pypi ?? ''}
-            onSaveMirror={dep.handleMirrors}
-            onApply={dep.handleVllm}
-            busy={dep.busy}
-          />
-        )}
-      </div>
+      <DeployEnvPanel />
     </Modal>
   );
 }

@@ -1,6 +1,7 @@
-import { type ReactNode, useEffect, useRef } from 'react';
+import { type ReactNode, useRef } from 'react';
 import { X } from 'lucide-react';
 import { useI18n } from '../../i18n/context';
+import { PANEL_CLASS, useModalFocus, useModalKeys } from './modalShared';
 
 interface ModalProps {
   title: string;
@@ -22,73 +23,40 @@ interface ModalProps {
   backdrop?: boolean;
 }
 
-const FOCUSABLE_SELECTOR = 'button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])';
+interface ModalHeaderProps {
+  icon?: ReactNode;
+  title: string;
+  onClose: () => void;
+  /** Action rendered left of the close button (e.g. the deploy button). */
+  action?: ReactNode;
+}
 
-// Modals can stack (e.g. a confirm dialog on top of the deploy modal); only
-// the top-most one reacts to Escape. Audit 2026-10-22 FE-1: the old stack
-// was dead code (never pushed, id always 0). Top-most is now derived from
-// DOM order: all overlays share the same z-index, so whichever overlay comes
-// later in the document — or is nested inside one that does — renders on
-// top, and Escape must reach only that one. DOM order (not mount-effect
-// order) is what decides this, and mount effects run child-first, so a
-// naive push/pop stack would get nested modals backwards.
-const mountedModals = new Set<HTMLElement>();
+export function ModalHeader({ icon, title, onClose, action }: ModalHeaderProps) {
+  const { t } = useI18n();
+  return (
+    <div className="flex items-center justify-between mb-4">
+      <h3 className="font-medium flex items-center gap-2 text-base">{icon}{title}</h3>
+      <div className="flex items-center gap-2">
+        {action}
+        <button
+          data-modal-close
+          onClick={onClose}
+          aria-label={t('Close')}
+          className="p-1 rounded-lg hover:bg-bg-hover transition-colors text-text-muted"
+        >
+          <X className="w-5 h-5" />
+        </button>
+      </div>
+    </div>
+  );
+}
 
 export function Modal({ title, icon, maxWidth = 'max-w-xl', onClose, children, footer, headerAction, hideScrollbar, backdrop = true }: ModalProps) {
-  const { t } = useI18n();
-  const panelRef = useRef<HTMLDivElement | null>(null);
   const overlayRef = useRef<HTMLDivElement | null>(null);
-  const onCloseRef = useRef(onClose);
-  onCloseRef.current = onClose;
+  const panelRef = useRef<HTMLDivElement | null>(null);
 
-  useEffect(() => {
-    const overlay = overlayRef.current;
-    if (!overlay) return;
-    mountedModals.add(overlay);
-    return () => { mountedModals.delete(overlay); };
-  }, []);
-
-  useEffect(() => {
-    const previouslyFocused = document.activeElement as HTMLElement | null;
-    panelRef.current?.querySelector<HTMLElement>('[data-modal-close]')?.focus();
-    return () => { previouslyFocused?.focus(); };
-  }, []);
-
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        // Another overlay later in document order (or nested after this
-        // one) renders on top — Escape belongs to it, not to this modal.
-        const mine = overlayRef.current;
-        const covered = mine !== null && [...mountedModals].some(
-          (other) => other !== mine
-            && (mine.compareDocumentPosition(other) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0,
-        );
-        if (covered) return;
-        e.stopPropagation();
-        onCloseRef.current();
-        return;
-      }
-      if (e.key !== 'Tab') return;
-      const panel = panelRef.current;
-      if (!panel) return;
-      const focusables = Array.from(panel.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR))
-        .filter((el) => !el.hasAttribute('disabled'));
-      if (focusables.length === 0) { e.preventDefault(); return; }
-      const first = focusables[0];
-      const last = focusables[focusables.length - 1];
-      const active = document.activeElement;
-      if (e.shiftKey && (active === first || active === panel)) {
-        e.preventDefault();
-        last.focus();
-      } else if (!e.shiftKey && active === last) {
-        e.preventDefault();
-        first.focus();
-      }
-    };
-    document.addEventListener('keydown', onKeyDown, true);
-    return () => document.removeEventListener('keydown', onKeyDown, true);
-  }, []);
+  useModalKeys(overlayRef, onClose);
+  useModalFocus(panelRef);
 
   return (
     <div
@@ -104,22 +72,9 @@ export function Modal({ title, icon, maxWidth = 'max-w-xl', onClose, children, f
         aria-modal="true"
         aria-label={title}
         tabIndex={-1}
-        className={`bg-bg-card rounded-xl border border-border shadow-lg w-full ${maxWidth} max-h-[90vh] overflow-y-auto p-6${hideScrollbar ? ' no-scrollbar' : ''}`}
+        className={`${PANEL_CLASS} w-full ${maxWidth}${hideScrollbar ? ' no-scrollbar' : ''}`}
       >
-        <div className="flex items-center justify-between mb-4">
-          <h3 className="font-medium flex items-center gap-2 text-base">{icon}{title}</h3>
-          <div className="flex items-center gap-2">
-            {headerAction}
-            <button
-              data-modal-close
-              onClick={onClose}
-              aria-label={t('Close')}
-              className="p-1 rounded-lg hover:bg-bg-hover transition-colors text-text-muted"
-            >
-              <X className="w-5 h-5" />
-            </button>
-          </div>
-        </div>
+        <ModalHeader icon={icon} title={title} onClose={onClose} action={headerAction} />
         {children}
         {footer && <div className="flex justify-end mt-4 gap-2">{footer}</div>}
       </div>
