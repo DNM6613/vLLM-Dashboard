@@ -68,6 +68,16 @@ python tools/server_deploy.py deploy
 | `DEPLOY_KEEP_IMAGES` | `5` | 部署**成功**后仅保留目标机最新 N 个镜像 tag，其余剪除（尽力而为——剪除失败不影响部署）。`0` 禁用剪除。 |
 | `DEPLOY_MIN_FREE_PCT` | `15` | 目标机磁盘可用空间低于该百分比时拒绝启动部署（在打包 / 上传 / 构建前检查；取值须 ≤ 95）。`0` 禁用检查。 |
 | `DEPLOY_DISK_PROBE_PATH` | `/` | 可用空间检查探测的路径（`df -P`）。当 `DEPLOY_BUILD_DIR` 位于独立挂载点时，指向构建实际落盘的文件系统。 |
+| `DEPLOY_CONTAINER` | `vllm-dashboard` | 部署链全程使用的容器 / 镜像名（`docker run`、stop/rm、`probe` / `verify` 及健康 watcher 的默认目标）。 |
+| `DEPLOY_DATA_VOL` | `/home/<DEPLOY_USER>/vllm-dashboard/data:/app/data` | 面板持久数据的 `宿主:容器` 挂载。宿主侧目录部署时自动创建，属主非 uid 1000（容器内 `appuser`）时自动 chown。 |
+| `DEPLOY_BUILD_DIR` | `/home/<DEPLOY_USER>/vllm-dashboard-build` | tar 解压与 `docker build` 的远端目录；每条终态路径（成功或失败）后删除。 |
+| `DEPLOY_TAR_REMOTE` | `/home/<DEPLOY_USER>/_server_deploy.tar` | 源码 tar 的远端上传目标（大小 + sha256 双端校验）；每条终态路径后删除。 |
+| `DEPLOY_KEY_FILE` | `/home/<DEPLOY_USER>/.vdb_deploy_api_key` | 目标机上承载 `VLLM_DASHBOARD_API_KEY=<key>` 的 0600 `--env-file` 路径（密钥绝不出现在命令行或 `docker inspect` 中）；由 deploy / probe / verify 落盘，每条终态路径后删除。 |
+| `DEPLOY_HEALTH_ATTEMPTS` | `6` | 部署健康门轮询 `/health` 的次数（与 `DEPLOY_HEALTH_INTERVAL` 共同构成等待窗口；回滚同样受该窗口守护）。 |
+| `DEPLOY_HEALTH_INTERVAL` | `5` | 健康门两次轮询之间的间隔秒数（默认窗口 6 × 5 秒）。 |
+| `DEPLOY_ALLOW_OPEN_AUTH` | 未设置 | 无密钥部署确认（审计 D-34）：仅在未设置 `DEPLOY_API_KEY` 时有意义，且必须在运行部署工具的本机上显式设为 `1`——其它取值按 `ENV_INVALID` 拒绝。它经 `-e` 传入容器；缺少它时新镜像拒绝以无密钥方式启动（后端 auth 门禁）。配置了密钥时该变量被忽略。 |
+
+若可用空间探测本身不可读（`df` 失败或输出非数字），水位检查**告警并继续**——护栏自身不会成为部署失败的单点。这与 `DEPLOY_MIN_FREE_PCT=0`（显式禁用检查）是两条不同路径，但结果同样是放行部署；只有**实测**水位低于阈值才是致命的。
 
 已有仓库副本时可手动安装：Linux / macOS 运行 `bash native_install.sh`，Windows 运行 `powershell -ExecutionPolicy Bypass -File native_install.ps1`（仅本地原生 uvicorn 安装——生产 docker 部署用 `tools/server_deploy.py`）。安装后编辑 `.env`（首次自动从 `.env.example` 复制）配置参数。
 
@@ -79,6 +89,18 @@ python tools/server_deploy.py deploy
 - **配置**（双通道，环境变量优先）：环境变量 `VDB_WATCH_WEBHOOK`；否则读取目标机 `~/.vdb-health-watch.webhook` 文件首行。文件通道由运维在目标机一次性配置（`echo '<URL>' > ~/.vdb-health-watch.webhook`）——部署链不会自动配置它。请求超时：`VDB_WATCH_WEBHOOK_TIMEOUT` 秒（默认 5）。
 - **尽力而为（best-effort）**：POST 失败仅记一条 `WARNING` 日志，绝不影响 watcher 的计数、升级与恢复主逻辑；通知失败后每个超阈 tick 会重发，直到恢复。未配置 webhook 时，watcher 行为与之前完全一致。
 - **局限**：watcher 与面板容器同机。若面板容器 absent 且未配置 webhook，则没有任何带外通道——信号只留在该主机上（「经面板通知」不是通道：面板 API 恰在最需要时不可达）。
+
+### watcher 本体：安装、每 tick 行为与状态文件
+
+- **覆盖场景**：`docker --restart` 只处理**已退出**的容器——主进程挂而不死时容器保持不健康却不会被重启。容器自带的 HEALTHCHECK（30 秒间隔、3 次重试）会先将其标记为 unhealthy，因此 watcher 重启的是已确认死亡的端点，而非瞬时抖动。
+- **安装**：部署成功后，`tools/server_deploy.py` 将 `tools/health_watch.sh` 上传到目标机 `~/bin/vdb-health-watch.sh`（目录自动创建、`chmod 755`），并对上传后的副本做 sha256 校验——机上副本与仓库副本不会再漂移。**crontab 条目仅为建议性（ADVISORY）**：部署链绝不修改 crontab，只检查是否存在 `vdb-health-watch.sh` 条目；缺失时打印建议行（`* * * * * ~/bin/vdb-health-watch.sh >> ~/.vdb-health-watch.log 2>&1`），由操作者自行安装。
+- **每 tick（cron 每分钟）**：脚本读取 `docker inspect --format '{{.State.Health.Status}}'`，按三种结果分支：
+  - `healthy`——连续失败计数归零，并清除升级标记。
+  - `unhealthy`——计数 +1，并尝试一次 `docker restart`。
+  - absent（`docker inspect` 失败——从未启动 / 已被移除 / `ROLLBACK_IMPOSSIBLE` 终态）——同样计入连续计数（标记文件中带 `reason=absent`），**不**尝试重启：restart 只能救活已存在的容器。
+  只有显式 `healthy` 状态才会重置计数。
+- **升级**：连续计数达到 `VDB_WATCH_THRESHOLD`（默认 `10`——每分钟 cron 下即 10 分钟）时，watcher 写标记文件 `~/.vdb-health-watch.escalated`（字段 `count` / `reason` / `since` / `at`）并记一条 `ESCALATED` 日志；恢复时清除标记、计数归零。上文 webhook 即这两个事件的可选带外通道。
+- **状态文件**（目标机 `~` 下）：`~/.vdb-health-watch.state`（第 1 行 = 连续计数，第 2 行 = 计数起点）、`~/.vdb-health-watch.escalated`（标记）、`~/.vdb-health-watch.log`（cron 重定向）。容器名与状态 / 标记路径可分别用 `VDB_WATCH_CONTAINER`、`VDB_WATCH_STATE`、`VDB_WATCH_ESCALATE` 覆盖。
 
 ## 快速开始
 
