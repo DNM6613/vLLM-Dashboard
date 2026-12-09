@@ -38,6 +38,8 @@ describe('HardwareCards PCIe layout', () => {
 
   it('shows Gen/width on the card title row with live Rx/Tx values', () => {
     renderCards(true);
+    // Card title is "GPU 0" (space between label and index), not "GPU0"
+    expect(screen.getByText('GPU 0')).toBeTruthy();
     // Gen/width moved to the card title row (right side of the "GPU 0" line)
     expect(screen.getByText('Gen4 x8')).toBeTruthy();
     // Rx/Tx rows with live MB/s values

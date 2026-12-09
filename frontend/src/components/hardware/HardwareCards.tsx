@@ -82,12 +82,12 @@ export const HardwareCards = memo(function HardwareCards({ sshConnected }: Hardw
           {displayGpus.map((gpu) => (
             <div key={gpu.index} className="bg-bg-card rounded-xl p-4 border border-border shadow-md">
               <div className="mb-2">
-                {/* Badge shares only the GPU0 row (right-aligned); the name
+                {/* Badge shares only the GPU 0 row (right-aligned); the name
                     keeps the full card width below it — otherwise the
                     nowrap badge squeezes the flex row and the name wraps
                     even when it fits the card width. */}
                 <div className="flex items-center justify-between">
-                  <span className="text-sm font-medium">{t('GPU')}{gpu.index}</span>
+                  <span className="text-sm font-medium">{t('GPU')} {gpu.index}</span>
                   {live && gpu.pcie_gen ? (
                     <span className="font-mono text-xs whitespace-nowrap">{`Gen${gpu.pcie_gen} x${gpu.pcie_width ?? '—'}`}</span>
                   ) : null}
