@@ -70,6 +70,9 @@ export const ZH: Record<string, string> = {
   'Refresh': '刷新',
   'Refresh (SSH disconnected)': '刷新（SSH 未连接）',
   'Sync failed: {error}': '同步失败：{error}',
+  // Audit follow-up 2026-12-09: model store's fetchModels empty-message
+  // fallback (was hardcoded English at the error-write site).
+  'Failed to fetch models': '模型获取失败',
   // Audit follow-up 2026-12-09: per-kind banner labels (ModelList).
   'Download failed: {error}': '下载失败：{error}',
   'Launch config failed: {error}': '启动配置失败：{error}',
@@ -171,6 +174,7 @@ export const ZH: Record<string, string> = {
   'Start Benchmark': '开始测速',
 
   'Scan failed: {error}': '扫描失败：{error}',
+  'Scan failed': '扫描失败',
   'Scanned {count} models': '已扫描 {count} 个模型',
   'Removed {count} stale model(s)': '移除 {count} 个失效模型',
   'Updated {count} statuses': '已更新 {count} 个状态',

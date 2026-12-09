@@ -53,7 +53,7 @@ export const useModelStore = create<ModelStore>((set) => ({
       }
     } catch (error: unknown) {
       if (reqId === _fetchModelsReqId) {
-        set({ error: { kind: 'sync', text: errMsgLocalized(error) || 'Failed to fetch models' }, loading: false });
+        set({ error: { kind: 'sync', text: errMsgLocalized(error) || tRaw('Failed to fetch models') }, loading: false });
       }
     }
   },
@@ -89,7 +89,10 @@ export const useModelStore = create<ModelStore>((set) => ({
     } catch (error: unknown) {
       const msg = errMsgLocalized(error);
       console.error('Failed to scan models:', msg);
-      return { count: 0, error: msg || 'Scan failed' };
+      // Audit follow-up 2026-12-09 item 3 (same shape as the fetchModels
+      // fallback above): the bare English literal used to surface in a zh
+      // scan banner as "扫描失败：Scan failed".
+      return { count: 0, error: msg || tRaw('Scan failed') };
     }
   },
 

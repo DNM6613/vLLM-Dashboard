@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { getModels } from '../api/models';
+import { getModels, scanModels as scanModelsApi } from '../api/models';
+import { LANG_KEY } from '../i18n/strings';
 import { ModelStatus } from '../types';
 import type { ModelInfo } from '../types';
 import { useModelStore } from './model';
@@ -55,6 +56,39 @@ describe('useModelStore fetchModels loading flash (D-10)', () => {
     vi.mocked(getModels).mockRejectedValue(new Error('ssh down'));
     await useModelStore.getState().fetchModels();
     expect(useModelStore.getState().error).toEqual({ kind: 'sync', text: 'ssh down' });
+  });
+
+  // Audit follow-up 2026-12-09: the empty-message fallback used to be a
+  // hardcoded English literal — it must go through tRaw so a zh UI shows
+  // Chinese instead of a mixed-language banner.
+  it('falls back to a localized message when the fetch error carries no text', async () => {
+    vi.mocked(getModels).mockRejectedValue(new Error(''));
+    localStorage.setItem(LANG_KEY, 'zh');
+    try {
+      await useModelStore.getState().fetchModels();
+      expect(useModelStore.getState().error).toEqual({ kind: 'sync', text: '模型获取失败' });
+    } finally {
+      localStorage.setItem(LANG_KEY, 'en');
+    }
+    await useModelStore.getState().fetchModels();
+    expect(useModelStore.getState().error).toEqual({ kind: 'sync', text: 'Failed to fetch models' });
+  });
+
+  // Audit follow-up 2026-12-09 item 3 (same shape as the fetchModels
+  // fallback): a scan error with no text used to surface a bare English
+  // literal into the zh scan banner ("扫描失败：Scan failed").
+  it('falls back to a localized message when the scan error carries no text', async () => {
+    vi.mocked(scanModelsApi).mockRejectedValue(new Error(''));
+    localStorage.setItem(LANG_KEY, 'zh');
+    try {
+      const result = await useModelStore.getState().scanModels();
+      expect(result.count).toBe(0);
+      expect(result.error).toBe('扫描失败');
+    } finally {
+      localStorage.setItem(LANG_KEY, 'en');
+    }
+    const result = await useModelStore.getState().scanModels();
+    expect(result.error).toBe('Scan failed');
   });
 
   // Audit follow-up 2026-12-09 item 2: a stale banner error must never
