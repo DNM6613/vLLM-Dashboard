@@ -61,7 +61,24 @@ python tools/server_deploy.py deploy
 
 目标服务器需 Docker 与 SSH；本机需 Python 3.10+ 及 `paramiko`。`verify` 复检已运行的部署，`probe` 查看当前状态。
 
+部署可选环境变量——所有取值在脚本启动时严格校验，任一非法值会在上传任何内容之前以 `ENV_INVALID` 中止本次运行：
+
+| 变量 | 默认 | 含义 |
+|------|------|------|
+| `DEPLOY_KEEP_IMAGES` | `5` | 部署**成功**后仅保留目标机最新 N 个镜像 tag，其余剪除（尽力而为——剪除失败不影响部署）。`0` 禁用剪除。 |
+| `DEPLOY_MIN_FREE_PCT` | `15` | 目标机磁盘可用空间低于该百分比时拒绝启动部署（在打包 / 上传 / 构建前检查；取值须 ≤ 95）。`0` 禁用检查。 |
+| `DEPLOY_DISK_PROBE_PATH` | `/` | 可用空间检查探测的路径（`df -P`）。当 `DEPLOY_BUILD_DIR` 位于独立挂载点时，指向构建实际落盘的文件系统。 |
+
 已有仓库副本时可手动安装：Linux / macOS 运行 `bash native_install.sh`，Windows 运行 `powershell -ExecutionPolicy Bypass -File native_install.ps1`（仅本地原生 uvicorn 安装——生产 docker 部署用 `tools/server_deploy.py`）。安装后编辑 `.env`（首次自动从 `.env.example` 复制）配置参数。
+
+## 健康 watcher 带外通知（webhook）
+
+部署成功后，`tools/server_deploy.py` 会把健康 watcher（`tools/health_watch.sh`）同步到目标机 `~/bin/vdb-health-watch.sh`（每分钟 crontab 条目，单独安装），并打印一条指向下文 webhook 配置的 NOTE。watcher 会重启不健康容器，并在连续检查失败达到阈值（默认 10 分钟）后升级告警。升级 / 恢复信号默认只落在目标机本地（标记文件 + 日志行）——可选地，watcher 还会向带外 webhook 发送 POST 通知：
+
+- **报文**：JSON `{"event","host","container","reason","streak","since","ts"}`，其中 `event` 为 `escalated`（连续宕机 / 不健康达到阈值分钟数）或 `recovered`（连续计数归零恢复）。
+- **配置**（双通道，环境变量优先）：环境变量 `VDB_WATCH_WEBHOOK`；否则读取目标机 `~/.vdb-health-watch.webhook` 文件首行。文件通道由运维在目标机一次性配置（`echo '<URL>' > ~/.vdb-health-watch.webhook`）——部署链不会自动配置它。请求超时：`VDB_WATCH_WEBHOOK_TIMEOUT` 秒（默认 5）。
+- **尽力而为（best-effort）**：POST 失败仅记一条 `WARNING` 日志，绝不影响 watcher 的计数、升级与恢复主逻辑；通知失败后每个超阈 tick 会重发，直到恢复。未配置 webhook 时，watcher 行为与之前完全一致。
+- **局限**：watcher 与面板容器同机。若面板容器 absent 且未配置 webhook，则没有任何带外通道——信号只留在该主机上（「经面板通知」不是通道：面板 API 恰在最需要时不可达）。
 
 ## 快速开始
 

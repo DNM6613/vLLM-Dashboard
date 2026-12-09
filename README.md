@@ -63,7 +63,24 @@ python tools/server_deploy.py deploy
 
 The target server needs Docker and SSH; the local machine needs Python 3.10+ with `paramiko`. `verify` re-checks a running deployment and `probe` shows its current state.
 
+Optional deploy environment variables — every value is strictly validated when the script starts, and an invalid one aborts the run with `ENV_INVALID` before anything is uploaded:
+
+| Variable | Default | Meaning |
+|----------|---------|---------|
+| `DEPLOY_KEEP_IMAGES` | `5` | After a **successful** deploy, keep only the newest N image tags on the target and prune the rest (best-effort — a pruning failure is never fatal). `0` disables pruning. |
+| `DEPLOY_MIN_FREE_PCT` | `15` | Refuse to start a deploy when the target has less than this percent of disk free (checked before tar / upload / build; must be ≤ 95). `0` disables the check. |
+| `DEPLOY_DISK_PROBE_PATH` | `/` | The path the free-space check probes (`df -P`). Point it at the filesystem where the build actually lands when `DEPLOY_BUILD_DIR` sits on a separate mount. |
+
 With an existing repository clone, install manually: run `bash native_install.sh` on Linux / macOS, or `powershell -ExecutionPolicy Bypass -File native_install.ps1` on Windows (a *local native* uvicorn install only — the production docker deploy is `tools/server_deploy.py`). After installation, edit `.env` (created from `.env.example` on first run) to configure your settings.
+
+## Health Watcher Out-of-Band Notifications (webhook)
+
+A successful deploy syncs the health watcher (`tools/health_watch.sh`) to the target as `~/bin/vdb-health-watch.sh` (per-minute crontab entry, installed separately) and prints a NOTE pointing at the webhook configuration below. The watcher restarts an unhealthy container and escalates after N consecutive failed checks (default 10 minutes). Its escalation / recovery signals live on the target host by default (marker file + log line) — optionally, the watcher can also POST to an outbound webhook:
+
+- **Payload**: JSON `{"event","host","container","reason","streak","since","ts"}`, where `event` is `escalated` (down / unhealthy for at least the threshold in consecutive minutes) or `recovered` (the streak resets).
+- **Configuration** (two channels, env wins): the `VDB_WATCH_WEBHOOK` environment variable, otherwise the first line of `~/.vdb-health-watch.webhook` on the target host. The file channel is a one-time operator action on the target (`echo '<URL>' > ~/.vdb-health-watch.webhook`) — the deploy chain deliberately does not configure it. Request timeout: `VDB_WATCH_WEBHOOK_TIMEOUT` seconds (default 5).
+- **Best-effort**: a failed POST only logs a `WARNING` line and never affects the watcher's counters, escalation, or recovery; a failed notification is re-sent on every subsequent over-threshold tick until recovery. With no webhook configured, the watcher behaves exactly as before.
+- **Limitation**: the watcher runs on the same host as the panel container. If the panel container is absent and no webhook is configured, there is no out-of-band channel at all — the signals stay on that host only. ("Notify via the panel" is not a channel: the panel API is unreachable exactly when it is needed.)
 
 ## Quick Start
 
