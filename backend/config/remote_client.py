@@ -94,6 +94,12 @@ class ConfigManager(ConnectionProbeMixin):
     def invalidate_ssh_version(self) -> None:
         with self._lock:
             self._ssh_version = None
+        # audit 2026-11-26 P-09: the /proc/stat CPU baseline cache is keyed
+        # by (host, port, username) — a config change invalidates those
+        # baselines just like it invalidates the version cache. Local import
+        # avoids a config→executor import cycle.
+        from ..executor.remote.monitor_ops import clear_cpu_stat_cache
+        clear_cpu_stat_cache()
 
     def _load_config(self) -> ServerConfig:
         data: dict[str, Any] | None = None
@@ -214,7 +220,10 @@ class ConfigManager(ConnectionProbeMixin):
                 # Keep memory and disk in agreement when the save fails.
                 self.config = previous
                 raise
-            self._ssh_version = None
+            # audit 2026-11-26 P-09: invalidate through the single hook —
+            # it also clears the /proc/stat CPU baseline cache, whose keys
+            # (host, port, username) go stale on a config change.
+            self.invalidate_ssh_version()
             return self.config
 
     def merge_config(self, update_data: dict[str, Any]) -> ServerConfig:
@@ -230,7 +239,7 @@ class ConfigManager(ConnectionProbeMixin):
                 # Keep memory and disk in agreement when the save fails.
                 self.config = previous
                 raise
-            self._ssh_version = None
+            self.invalidate_ssh_version()
             return self.config
 
 

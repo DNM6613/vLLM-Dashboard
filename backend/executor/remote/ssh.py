@@ -7,6 +7,14 @@ from collections import OrderedDict
 from typing import Any
 
 from ...config.settings import settings
+from .known_hosts import (
+    KNOWN_HOSTS_LOCK as _KNOWN_HOSTS_LOCK,
+)
+from .known_hosts import (
+    RecordingHostKeyPolicy,
+    load_known_hosts,
+    persist_host_keys_atomic,
+)
 
 TCP_KEEPALIVE_IDLE = 30
 TCP_KEEPALIVE_INTERVAL = 10
@@ -22,33 +30,17 @@ def configure_tcp_keepalive(sock: socket.socket) -> None:
 class ChannelOpenFailure(Exception):
     pass
 
-class _RecordingHostKeyPolicy:
-    """Strict-mode missing-host-key policy. Hosts present in the persisted
-    known_hosts file are verified (a mismatch aborts the handshake in
-    paramiko); a host seen for the first time is accepted AND recorded, so
-    every later connection is actually checked. With the default
-    AutoAddPolicy a new host's key stays in memory only, making strict mode
-    a no-op."""
-
-    # paramiko 5.x invokes the policy as
-    # missing_host_key(client, hostkey_name, key) (client.py L448). The
-    # argument order here was previously swapped (key, server_hostname),
-    # which would AttributeError inside the handshake on the FIRST
-    # connection to a not-yet-recorded host (known hosts never reach this
-    # callback, so the bug stayed latent).
-    def missing_host_key(self, client: Any, hostname: str, key: Any) -> None:
-        client.get_host_keys().add(hostname, key.get_name(), key)
-        with _KNOWN_HOSTS_LOCK, contextlib.suppress(OSError):
-            client.get_host_keys().save(_known_hosts_path())
-
-
 def _known_hosts_path() -> str:
     current = os.path.abspath(__file__)
     project_root = os.path.dirname(
         os.path.dirname(os.path.dirname(os.path.dirname(current))))
     return os.path.join(project_root, "data", "ssh_known_hosts")
 
-_KNOWN_HOSTS_LOCK = threading.Lock()
+def _persist_host_keys_atomic(host_keys: Any) -> None:
+    """Path-resolving wrapper kept for the S-01 regression tests (they
+    patch ``_known_hosts_path`` on THIS module); the atomic tmp+replace
+    implementation lives in known_hosts.py (file-size gate)."""
+    persist_host_keys_atomic(host_keys, _known_hosts_path())
 
 def _ssh_handshake(client: Any, host: str, port: int, username: str,
                    password: str, key_path: str, sock: socket.socket) -> None:
@@ -102,8 +94,8 @@ def build_ssh_client(
             # the lock held forever, poisoning every later strict
             # connection process-wide. The handshake must run outside.
             with _KNOWN_HOSTS_LOCK:
-                client.load_host_keys(known_hosts)
-            client.set_missing_host_key_policy(_RecordingHostKeyPolicy())
+                load_known_hosts(client, known_hosts)
+            client.set_missing_host_key_policy(RecordingHostKeyPolicy(known_hosts))
             _ssh_handshake(client, host, port, username, password, key_path, sock)
         else:
             client.set_missing_host_key_policy(paramiko.AutoAddPolicy())  # noqa: S507
@@ -193,9 +185,21 @@ class SSHConnectionPool:
                     self._pool.move_to_end(key)
                     self._pool[key] = (client, time.time())
                     return client
-                with contextlib.suppress(Exception):
-                    client.close()
-                del self._pool[key]
+                # Audit 2026-11-26 B-01: a stale-idle client can still be
+                # held by an in-flight command — the refcount here already
+                # includes this get's own reference, so >1 means another
+                # holder is mid-command (e.g. the 140s model scan). Closing
+                # it here would kill the in-flight transport (observed:
+                # scans dying mid-command with a channel close during sshd
+                # degradation). Leave the still-alive client to its holder —
+                # release() closes it once superseded. A dead client cannot
+                # be saved; close it as before.
+                if self._is_alive(client) and self._refcounts.get(key, 0) > 1:
+                    self._pool.pop(key, None)
+                else:
+                    with contextlib.suppress(Exception):
+                        client.close()
+                    del self._pool[key]
 
         client = self._create_client(host, port, username, password, key_path)
         with self._lock:

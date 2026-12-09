@@ -26,6 +26,8 @@ from .deployment_cache import (
     _error_to_http,
     _probe_in_thread,
     _require_remote,
+    any_task_inflight,
+    cached_deployment_read,
 )
 
 router = APIRouter(tags=["deployment"])
@@ -37,37 +39,45 @@ router = APIRouter(tags=["deployment"])
 
 @router.get("/state")
 async def get_state():
-    state = ds.deployment_state.get()
-    executor = _dep.get_remote_executor()
-    info = await _probe_in_thread(executor.get_driver_list, 45)
-    current_major = ds._major_driver_version(info.get("current_driver", ""))
-    pending = ds.task_manager.pending_driver_task()
-    cuda_unlocked = current_major is not None
-    # Which server the modal operates on — the UI renders it as a badge so
-    # an install is never triggered against the wrong (e.g. production)
-    # environment unnoticed.
-    config = _dep.config_manager.get_config()
-    return {
-        **state,
-        "current_driver_major": current_major,
-        "pending_driver_task": (
-            {"id": pending.id, "package": pending.result.get("package", ""), "status": pending.status}
-            if pending else None
-        ),
-        # Newest deployment task of any kind (any status) + log tail — the
-        # modal renders it as a global progress banner on tabs that do not
-        # surface the task themselves (audit gap: the docstring here used to
-        # claim active_task was surfaced while it was not).
-        "active_task": _active_task_payload(),
-        "target": {
-            "host": config.host,
-            "ssh_port": config.ssh_port,
-            "ssh_username": config.ssh_username,
-        },
-        "locks": {
-            "cuda": not cuda_unlocked,
-        },
-    }
+    async def compute():
+        state = ds.deployment_state.get()
+        executor = _dep.get_remote_executor()
+        info = await _probe_in_thread(executor.get_driver_list, 45)
+        current_major = ds._major_driver_version(info.get("current_driver", ""))
+        pending = ds.task_manager.pending_driver_task()
+        cuda_unlocked = current_major is not None
+        # Which server the modal operates on — the UI renders it as a badge so
+        # an install is never triggered against the wrong (e.g. production)
+        # environment unnoticed.
+        config = _dep.config_manager.get_config()
+        return {
+            **state,
+            "current_driver_major": current_major,
+            "pending_driver_task": (
+                {"id": pending.id, "package": pending.result.get("package", ""), "status": pending.status}
+                if pending else None
+            ),
+            # Newest deployment task of any kind (any status) + log tail — the
+            # modal renders it as a global progress banner on tabs that do not
+            # surface the task themselves (audit gap: the docstring here used to
+            # claim active_task was surfaced while it was not).
+            "active_task": _active_task_payload(),
+            "target": {
+                "host": config.host,
+                "ssh_port": config.ssh_port,
+                "ssh_username": config.ssh_username,
+            },
+            "locks": {
+                "cuda": not cuda_unlocked,
+            },
+        }
+
+    # audit 2026-11-26 P-05: the 5s modal poll re-paid the get_driver_list
+    # SSH round on every tick — collapse it through the shared TTL cache.
+    # While any pipeline runs the cache is bypassed so active_task's log
+    # tail and the post-reboot pending-task state stay real-time.
+    return await cached_deployment_read(
+        "state", ttl=10, bypass=any_task_inflight(), compute=compute)
 
 
 # Audit 2026-10-22 SEC-1: these fields are stored verbatim in the deployment

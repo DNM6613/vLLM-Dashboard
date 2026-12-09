@@ -15,6 +15,28 @@ def _is_float(value: str) -> bool:
 
 _cpu_prev_stat: dict[tuple[str, int, str], str] = {}
 _cpu_sample_lock = threading.Lock()
+# audit 2026-11-26 P-09: cap on distinct (host, port, username) keys — the
+# dict used to grow unbounded as the server config changed (every new host
+# added a key that is never evicted).
+_CPU_PREV_STAT_MAX = 8
+
+def clear_cpu_stat_cache() -> None:
+    """audit 2026-11-26 P-09: drop every cached /proc/stat baseline.
+
+    Called from ``ConfigManager.invalidate_ssh_version`` — the same hook
+    that runs when the server config changes — because a baseline sampled
+    for one host is meaningless for another.
+    """
+    with _cpu_sample_lock:
+        _cpu_prev_stat.clear()
+
+def _cpu_prev_stat_set(key: tuple[str, int, str], value: str) -> None:
+    # audit 2026-11-26 P-09: the cache is bounded (dict preserves insertion
+    # order — evict the oldest key once the cap is reached).
+    with _cpu_sample_lock:
+        while len(_cpu_prev_stat) >= _CPU_PREV_STAT_MAX and key not in _cpu_prev_stat:
+            _cpu_prev_stat.pop(next(iter(_cpu_prev_stat)))
+        _cpu_prev_stat[key] = value
 
 def _safe_int(s: str, default: int = 0) -> int:
     s = s.strip()
@@ -158,8 +180,7 @@ class MonitorOps:
             cpu_usage = round(float(parts[2]), 2) if len(parts) > 2 and _is_float(parts[2]) else 0.0
 
             if len(parts) > 5 and parts[5].strip():
-                with _cpu_sample_lock:
-                    _cpu_prev_stat[_cpu_key] = parts[5].strip()
+                _cpu_prev_stat_set(_cpu_key, parts[5].strip())
 
             mem_parts = parts[3].split(",") if len(parts) > 3 else []
             memory = None

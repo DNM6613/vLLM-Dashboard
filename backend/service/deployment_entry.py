@@ -1,6 +1,6 @@
 """Deployment public start_* entry points (called by the API layer).
 
-Split out of ``deployment_service.py`` (file-size gate). Pipelines live in
+Split out of ``deployment_service.py`` (file-size gate); pipelines live in
 ``deployment_pipelines_env.py`` / ``deployment_pipelines_vllm.py``.
 """
 
@@ -109,8 +109,21 @@ def start_driver_task(package: str) -> Task:
     task = _ds.task_manager.create("driver", f"Apply driver {package}",
                                    ["Stop vLLM service", "Uninstall old driver",
                                     "Install target driver", "Wait for reboot"])
+    # audit 2026-11-26 O-03: the pre-reboot boot id — the post-reboot
+    # reconcile must prove a reboot actually happened (boot id changed)
+    # before accepting the major-version match (a coinciding target major
+    # would otherwise complete with no new package loaded). A probe
+    # failure records "" and keeps the legacy major-only behavior.
+    try:
+        boot_probe = executor.execute("cat /proc/sys/kernel/random/boot_id",
+                                      timeout=15)
+        boot_id = ((boot_probe.get("stdout") or "").strip()
+                   if boot_probe.get("success") else "")
+    except Exception:
+        boot_id = ""
     task.result = {"package": package, "target_major": target_major,
-                   "current_driver": info.get("current_driver", "")}
+                   "current_driver": info.get("current_driver", ""),
+                   "boot_id": boot_id}
     _ds.task_manager.submit(task, lambda ctx: _run_driver(ctx, package, target_major))
     return task
 
@@ -237,8 +250,7 @@ def start_rollback_vllm() -> Task:
 def start_reboot_task() -> Task:
     _require_remote()
     # Audit 2026-10-23 B-5: refuse while any pipeline is in flight — the
-    # frontend only offers the button in awaiting_reboot, so this guards
-    # the manual API / multi-tab surface.
+    # frontend only offers the button in awaiting_reboot (manual/multi-tab).
     _reject_inflight("reboot")
     task = _ds.task_manager.create("reboot", "Reboot server", ["Reboot server"])
     _ds.task_manager.submit(task, _run_reboot)
@@ -252,8 +264,13 @@ def reconcile_driver_task() -> Task | None:
         return None
     try:
         executor = get_remote_executor()
+        # audit 2026-11-26 O-03: the boot id rides the same round-trip —
+        # this runs on every /drivers poll (and the 30 s timer), so a
+        # second SSH round for /proc/sys/kernel/random/boot_id would
+        # double the probe load.
         result = executor.execute(
-            "nvidia-smi --query-gpu=driver_version --format=csv,noheader 2>/dev/null | head -n 1",
+            "nvidia-smi --query-gpu=driver_version --format=csv,noheader 2>/dev/null | head -n 1; "
+            "echo BOOTID=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)",
             timeout=15,
         )
     except Exception as e:
@@ -261,8 +278,19 @@ def reconcile_driver_task() -> Task | None:
         return task
     if not result.get("success"):
         return task
-    current_major = _major_driver_version((result.get("stdout") or "").strip())
+    lines = (result.get("stdout") or "").strip().splitlines()
+    current_major = _major_driver_version(lines[0].strip() if lines else "")
     target_major = task.result.get("target_major")
+    # audit 2026-11-26 O-03: a matching major alone is not proof the install
+    # took effect (a coinciding target major would complete with no reboot).
+    # Require the boot id to have changed since the task started — i.e. a
+    # reboot actually happened. Tasks recorded before this fix carry no
+    # boot_id and keep the legacy major-only check.
+    boot_line = next((ln for ln in lines[1:] if ln.startswith("BOOTID=")), "")
+    current_boot = boot_line[len("BOOTID="):].strip()
+    recorded_boot = str(task.result.get("boot_id") or "")
+    if recorded_boot and (not current_boot or current_boot == recorded_boot):
+        return task
     if current_major is not None and target_major is not None and current_major == target_major:
         _ds.task_manager.complete_driver(task)
         _ds.deployment_state.set_snapshot("driver",

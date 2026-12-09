@@ -79,7 +79,11 @@ async def get_server_health():
     red light.
     """
     try:
-        return await config_manager.get_health()
+        # audit 2026-11-26 P-12: the API light reads the shared liveness
+        # cache (1.5 s TTL + single-flight) instead of running its own
+        # fresh TCP + GET /health round per tab per 2 s tick.
+        from ..config.api_health_probe import read_api_health
+        return await read_api_health()
     except Exception as e:
         # Log the real error server-side; do not echo exception text
         # (may include addresses/probe details) back to the client.
@@ -156,8 +160,12 @@ async def poweron_server():
 
 @router.get("/server/bmc-status")
 async def get_bmc_status():
-    executor = get_remote_executor()
-    return await asyncio.to_thread(executor.check_bmc_status)
+    # audit 2026-11-26 P-02: the light reads the shared background BMC
+    # probe's cache (one ipmitool round per 5 s) instead of forking a
+    # fresh ipmitool + ICMP per tab per 2 s tick. Power-on verification
+    # and chassis actions still call the fresh instance probe directly.
+    from ..executor.remote.bmc_probe import read_bmc_status
+    return await asyncio.to_thread(read_bmc_status)
 
 @router.post("/server/bmc-reset")
 async def bmc_power_off_reset():

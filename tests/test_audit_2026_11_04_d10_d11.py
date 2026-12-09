@@ -50,7 +50,10 @@ class TestD11StartStopRace(unittest.IsolatedAsyncioTestCase):
         """Patch the start path; get_model returns one fake model per call —
         [entry-check status, post-probe status] simulates the state change
         during the probe window."""
-        fakes = [SimpleNamespace(status=s, locked=False) for s in statuses]
+        # last_started_at=None (audit 2026-11-26 B-03): the post-probe
+        # re-check reads it; None = never started, guard is a no-op.
+        fakes = [SimpleNamespace(status=s, locked=False,
+                                 last_started_at=None) for s in statuses]
         patches = [
             patch.object(model_service.state_machine, "get_model",
                          side_effect=fakes),
@@ -104,7 +107,10 @@ class TestD11StartStopRace(unittest.IsolatedAsyncioTestCase):
         from backend.config.remote_client import ApiTarget
         from backend.config.server_config import ServerConfig
 
-        fake_model = SimpleNamespace(status=ModelStatus.STOPPED, locked=False)
+        # last_started_at=None (audit 2026-11-26 B-03): never started, the
+        # post-probe snapshot guard is a no-op.
+        fake_model = SimpleNamespace(status=ModelStatus.STOPPED, locked=False,
+                                     last_started_at=None)
         executor = MagicMock()
         executor._get_activate_cmd.return_value = ""
         server_cfg = ServerConfig(host="10.131.1.7")

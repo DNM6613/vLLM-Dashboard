@@ -38,9 +38,16 @@ class StateMachine:
         self.current_model_id: str | None = None
         self._pending_locked_restarts: list[str] = []
         self._lock = threading.RLock()
+        # audit 2026-11-26 T-08: VDB_DATA_DIR (set by tests/conftest.py
+        # before any backend import) redirects the state file so the test
+        # run never touches the operator's real data/models_state.json.
+        # Unset in production — path unchanged.
         self._state_file = (
             Path(state_file) if state_file
-            else Path(__file__).resolve().parent.parent.parent / "data" / "models_state.json"
+            else (Path(os.environ["VDB_DATA_DIR"])
+                  if os.environ.get("VDB_DATA_DIR")
+                  else Path(__file__).resolve().parent.parent.parent / "data")
+            / "models_state.json"
         )
         self._debounce_timer: threading.Timer | None = None
         self._dirty = False
@@ -265,8 +272,13 @@ class StateMachine:
         The watchdog replays them as crash events at startup so a dashboard
         restart re-starts the model the user had locked and running.
         """
-        pending = self._pending_locked_restarts
-        self._pending_locked_restarts = []
+        # audit 2026-11-26 B-04: the read-and-clear swap must be atomic under
+        # the same lock the rest of the class uses — otherwise a concurrent
+        # writer (load-state replay path) could observe/lose entries between
+        # the read and the reset.
+        with self._lock:
+            pending = self._pending_locked_restarts
+            self._pending_locked_restarts = []
         return pending
 
 state_machine = StateMachine()

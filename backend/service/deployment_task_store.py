@@ -19,7 +19,7 @@ from collections import deque
 from datetime import datetime
 
 from . import deployment_service as _ds
-from .deployment_common import _now_iso
+from .deployment_common import TERMINAL_STATUSES, _now_iso
 from .deployment_task_ctx import Task
 
 logger = logging.getLogger(__name__)
@@ -76,7 +76,30 @@ class TaskStoreMixin:
             self._tasks[task.id] = task
         self._reattach_interrupted()
 
+    def _prune_locked(self) -> None:
+        """audit 2026-11-26 P-08: keep the in-memory tables bounded the way
+        the task file is bounded. _persist_locked already writes only the
+        newest MAX_TASKS records, but finished tasks accumulated in _tasks
+        (and their _tails/_cancel/_threads entries) grew without bound over
+        a long-running dashboard process. Evict oldest-first among TERMINAL
+        tasks only — queued/running/awaiting_reboot tasks are never pruned,
+        so a pending post-reboot verify cannot be dropped. Call with the
+        lock held."""
+        if len(self._tasks) <= self.MAX_TASKS:
+            return
+        terminal = sorted(
+            (t for t in self._tasks.values() if t.status in TERMINAL_STATUSES),
+            key=lambda t: t.created_at)
+        for task in terminal:
+            if len(self._tasks) <= self.MAX_TASKS:
+                break
+            del self._tasks[task.id]
+            self._tails.pop(task.id, None)
+            self._cancel.pop(task.id, None)
+            self._threads.pop(task.id, None)
+
     def _persist_locked(self) -> None:
+        self._prune_locked()
         entries = [t.to_dict() for t in list(self._tasks.values())[-self.MAX_TASKS:]]
         os.makedirs(_ds.DATA_DIR, exist_ok=True)
         tmp = _ds.TASKS_FILE + ".tmp"

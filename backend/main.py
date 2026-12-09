@@ -132,6 +132,10 @@ async def lifespan(_: FastAPI):
         from .service.model_service import stop_start_probes
         stop_start_probes()
         await hardware_broadcaster.shutdown()
+        # audit 2026-11-26 B-06: close the console SSH PTY sessions so no
+        # remote shell outlives the process.
+        from .console.session_manager import console_session_manager
+        console_session_manager.close_all()
         from .config.remote_client import close_http_client
         await close_http_client()
 

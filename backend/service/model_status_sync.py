@@ -6,12 +6,12 @@ hooks live on the ``model_service`` facade and are resolved through it.
 
 from __future__ import annotations
 
-import asyncio
 import logging
 import socket
 from datetime import datetime
 
 from ..executor.remote.process_ops import _VLLM_MAIN_PATTERN, _ps_filter_self
+from ..remote_probe import run_probe_thread
 from ..schemas.model import ModelInfo, ModelStatus
 from . import model_service as _ms
 from .model_service import LOADING_GRACE_SECONDS, LOADING_HARD_CAP_SECONDS
@@ -63,9 +63,12 @@ async def _check_vllm_engine_health(timeout: float = 3.0) -> bool | None:
 
 
 async def _check_vllm_present_strict(api_host: str, api_port: int) -> bool | None:
+    # audit 2026-11-26 P-07: both probe legs run on the dedicated bounded
+    # probe pool — a half-dead sshd / unreachable vLLM must not pile hung
+    # workers onto the console/business default to_thread pool.
     probe_host = api_host if api_host not in ("", "localhost") else "127.0.0.1"
     try:
-        probe_sock = await asyncio.to_thread(
+        probe_sock = await run_probe_thread(
             socket.create_connection, (probe_host, api_port), _ms._PROBE_TCP_TIMEOUT
         )
         probe_sock.close()
@@ -76,7 +79,7 @@ async def _check_vllm_present_strict(api_host: str, api_port: int) -> bool | Non
         executor = _ms.get_remote_executor()
         def _probe_ps():
             return executor.execute(_ps_filter_self(_VLLM_MAIN_PATTERN))
-        result = await asyncio.to_thread(_probe_ps)
+        result = await run_probe_thread(_probe_ps)
         if not result["success"]:
             return None
         return bool(result["stdout"].strip())

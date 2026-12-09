@@ -112,6 +112,28 @@ def get_model(model_id: str) -> ModelInfo:
 
 
 async def delete_model(model_id: str) -> dict:
+    """Delete a model (wrapper, audit 2026-11-26 B-02).
+
+    Covers the whole deletion (kill + rm -rf) with the manual-stop flag:
+    without it the status-sync tick records the delete's kill as a crash
+    and the watchdog re-launches vLLM against the path being deleted
+    (observed: a just-deleted model "reviving" with load errors). Same
+    flag + watchdog clear as stop_model. (Lazy import: model_lifecycle is
+    a sibling of this module in the facade graph.)
+    """
+    model = _ms.state_machine.get_model(model_id)
+    if not model:
+        raise HTTPException(status_code=404, detail="Model not found")
+    from .model_lifecycle import begin_deletion_window, end_deletion_window
+
+    begin_deletion_window(model_id)
+    try:
+        return await _delete_model_impl(model_id)
+    finally:
+        end_deletion_window(model_id)
+
+
+async def _delete_model_impl(model_id: str) -> dict:
     model = _ms.state_machine.get_model(model_id)
     if not model:
         raise HTTPException(status_code=404, detail="Model not found")

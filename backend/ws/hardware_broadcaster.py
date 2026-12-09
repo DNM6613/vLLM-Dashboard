@@ -52,7 +52,12 @@ def _get_hardware_snapshot():
 
 class HardwareBroadcaster:
 
-    _POLL_INTERVAL = 0.5
+    # Audit 2026-11-26 P-03: 0.5s was 120 remote SSH exec/min (24/7) for any
+    # subscribed panel — samples finer than the `nvidia-smi dmon -c 1` window
+    # (~1s) carry no information (PCIe readings were near noise). 2.0s =
+    # 0.5Hz still beats the UI's 600ms number animation / 300ms transitions
+    # and cuts the steady remote load by 75%.
+    _POLL_INTERVAL = 2.0
     _EMPTY_EXTRA_DELAY = 4.0
     _BROADCAST_SEND_TIMEOUT = 3.0
 

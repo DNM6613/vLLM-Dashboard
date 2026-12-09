@@ -676,13 +676,18 @@ def _run_deploy(c: paramiko.SSHClient, image: str) -> None:
     api_key_arg = f"--env-file {KEY_FILE} " if API_KEY else ""
     if not API_KEY:
         print("      WARNING: DEPLOY_API_KEY not set — the container will run WITHOUT an API key (auth open)")
-        # audit 2026-11-04 D-34: open auth now requires EXPLICIT confirmation.
-        # This tool does not itself start the dashboard (docker does), so it
-        # only advises here: the container on the target must carry the confirm
-        # var to start keyless, otherwise backend/main.py refuses to start.
-        # Deliberately NOT injecting the env into run_container_cmd — keep the
-        # deploy chain unchanged (user ruling: advise, don't over-engineer).
-        print("      NOTE: to start keyless, set DEPLOY_ALLOW_OPEN_AUTH=1 on the target — otherwise the container refuses to start (audit 2026-11-04 D-34)")
+        # audit 2026-11-04 D-34: open auth now requires EXPLICIT confirmation —
+        # backend/main.py refuses to start keyless unless the container carries
+        # DEPLOY_ALLOW_OPEN_AUTH=1. run_container_cmd() forwards that var from
+        # THIS machine's environment into the container via -e (D-34
+        # follow-up, f3b8cad). Setting it on the target host has no effect —
+        # docker does not inherit host shell env (audit 2026-11-26 O-02: the
+        # old NOTE pointed at the wrong machine and the stale
+        # "deliberately not injecting" comment contradicted the code).
+        if os.environ.get("DEPLOY_ALLOW_OPEN_AUTH") == "1":
+            print("      NOTE: DEPLOY_ALLOW_OPEN_AUTH=1 set locally — it will be forwarded into the container via -e (audit 2026-11-04 D-34)")
+        else:
+            print("      NOTE: to start keyless, set DEPLOY_ALLOW_OPEN_AUTH=1 on THIS machine (the one running this tool) — it is forwarded into the container via -e. Otherwise the container refuses to start (audit 2026-11-04 D-34, 2026-11-26 O-02)")
     _stop_and_remove(c)
     try:
         rc, o, e = remote(c, run_container_cmd(image, api_key_arg), timeout=90)

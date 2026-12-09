@@ -138,10 +138,17 @@ jobs:
       # image *builds* — run it and poll /health so a container that
       # crashes at startup (bad entrypoint, missing data dir, frontend
       # bundle not wired) is caught here instead of in production.
-      - name: Smoke test (run container + poll /health)
+      # Audit 2026-11-26 O-01: since the D-34 fail-fast (audit 2026-11-04),
+      # main() refuses to start keyless without DEPLOY_ALLOW_OPEN_AUTH=1 —
+      # a bare smoke container is structurally red. Cover BOTH auth
+      # postures: keyless + explicit confirm (current production posture,
+      # report 15.5) and API-key (auth gate enforced, with a negative
+      # check that /health actually requires the key).
+      - name: Smoke A — keyless + DEPLOY_ALLOW_OPEN_AUTH=1 (production posture)
         run: |
-          docker run -d --name vllm-dashboard-smoke -p 127.0.0.1:5199:5199 \
+          docker run -d --name vllm-dashboard-smoke-a -p 127.0.0.1:5199:5199 \
             -e API_HOST=0.0.0.0 -e API_PORT=5199 -e STATIC_DIR=/app/static \
+            -e DEPLOY_ALLOW_OPEN_AUTH=1 \
             vllm-dashboard:ci
           for i in $(seq 1 12); do
             body=$(curl -s http://127.0.0.1:5199/health 2>/dev/null || true)
@@ -149,13 +156,42 @@ jobs:
               *healthy*) echo "HEALTHY: $body"; break ;;
             esac
             if [ "$i" -eq 12 ]; then
-              docker logs vllm-dashboard-smoke 2>&1 | tail -40
+              docker logs vllm-dashboard-smoke-a 2>&1 | tail -40
               echo "SMOKE FAILED: container not healthy after 60s"
               exit 1
             fi
             sleep 5
           done
-          docker rm -f vllm-dashboard-smoke > /dev/null
+          docker rm -f vllm-dashboard-smoke-a > /dev/null
+
+      - name: Smoke B — API key (auth gate must be enforced)
+        run: |
+          docker run -d --name vllm-dashboard-smoke-b -p 127.0.0.1:5198:5199 \
+            -e API_HOST=0.0.0.0 -e API_PORT=5199 -e STATIC_DIR=/app/static \
+            -e VLLM_DASHBOARD_API_KEY=ci-smoke-key \
+            vllm-dashboard:ci
+          ok=0
+          for i in $(seq 1 12); do
+            body=$(curl -s -H "X-API-Key: ci-smoke-key" http://127.0.0.1:5198/health 2>/dev/null || true)
+            case "$body" in
+              *healthy*) echo "HEALTHY: $body"; ok=1; break ;;
+            esac
+            sleep 5
+          done
+          if [ "$ok" != "1" ]; then
+            docker logs vllm-dashboard-smoke-b 2>&1 | tail -40
+            echo "SMOKE FAILED: container not healthy after 60s"
+            exit 1
+          fi
+          # The auth gate must actually be ON: /health without the key
+          # must NOT answer 200.
+          code=$(curl -s -o /dev/null -w "%{http_code}" http://127.0.0.1:5198/health)
+          if [ "$code" = "200" ]; then
+            echo "SMOKE FAILED: /health answered 200 without an API key — auth gate is open"
+            exit 1
+          fi
+          echo "AUTH GATE OK (unauthenticated /health -> HTTP $code)"
+          docker rm -f vllm-dashboard-smoke-b > /dev/null
 
   ps1-bom:
     # Audit 2026-11-04 D-37: PowerShell 5.1 on a Chinese Windows decodes a

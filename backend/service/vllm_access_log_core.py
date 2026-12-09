@@ -29,6 +29,11 @@ VLLM_ACCESS_LOG = "/home/uforce/vllm_logs/access.log"
 
 POLL_INTERVAL_SECONDS = 3.0
 MAX_ENTRIES = 2000
+# audit 2026-11-26 P-06: cap on the per-IP aggregate table (one entry per
+# distinct client IP). A long-running vLLM session behind a NAT or with a
+# rotating client pool would otherwise grow _by_ip without bound; the
+# least-recently-seen aggregate is evicted past this size.
+BY_IP_CAP = 200
 # Shell marker emitted when the file shrank below the PREVIOUS read
 # position (the RotatingFileHandler rolled it over to access.log.1, or the
 # file was deleted). 2026-10-24: the threshold is offset-1, NOT offset —
@@ -100,6 +105,11 @@ class VllmAccessLogCore:
         self._lock = threading.Lock()
         self._entries: deque[dict] = deque(maxlen=maxlen)
         self._by_ip: dict[str, dict] = {}
+        # audit 2026-11-26 P-06: the per-IP aggregate table is keyed by every
+        # distinct client IP seen since the session start — a long session
+        # behind a NAT (or a client pool) would grow it without bound. Cap
+        # it and evict the least-recently-seen aggregate (see record()).
+        self._by_ip_cap = BY_IP_CAP
         # Next byte to read (1-based: `tail -c +N`); 1 = from the beginning.
         self._offset = 1
         # Partial line carried across poll chunks (a tail can split any line).
@@ -135,6 +145,13 @@ class VllmAccessLogCore:
             agg["last_seen"] = ts
             agg["last_method"] = method
             agg["last_path"] = path
+            # audit 2026-11-26 P-06: keep the aggregate table bounded —
+            # evict the least-recently-seen IP once the cap is exceeded.
+            # (The just-updated IP always has the newest last_seen, so it
+            # can never be the eviction target here.)
+            if len(self._by_ip) > self._by_ip_cap:
+                oldest = min(self._by_ip, key=lambda ip: self._by_ip[ip]["last_seen"])
+                del self._by_ip[oldest]
 
     def connections(self, limit: int = 100) -> list[dict]:
         """Per-IP aggregates, most recently active first."""

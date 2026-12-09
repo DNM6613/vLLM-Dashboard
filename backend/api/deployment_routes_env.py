@@ -30,6 +30,7 @@ from .deployment_cache import (
     _error_to_http,
     _probe_in_thread,
     _require_remote,
+    any_task_inflight,
     cached_deployment_read,
 )
 
@@ -41,84 +42,93 @@ router = APIRouter(tags=["deployment"])
 @router.get("/preflight")
 async def get_preflight():
     _require_remote()
-    executor = _dep.get_remote_executor()
-    result = await _probe_in_thread(executor.get_preflight, 75)
-    if not result.get("success"):
-        raise HTTPException(status_code=500, detail=result.get("error") or "Preflight failed")
 
-    items: list[dict[str, Any]] = []
+    async def compute():
+        executor = _dep.get_remote_executor()
+        result = await _probe_in_thread(executor.get_preflight, 75)
+        if not result.get("success"):
+            raise HTTPException(status_code=500, detail=result.get("error") or "Preflight failed")
 
-    def add(key: str, label: str, status: str, value: str = "", detail: str = "") -> None:
-        items.append({"key": key, "label": label, "status": status, "value": value, "detail": detail})
+        items: list[dict[str, Any]] = []
 
-    add("os", "OS", "ok" if result.get("os") else "fail", result.get("os") or "unknown")
-    add("kernel", "Kernel", "ok" if result.get("kernel") else "fail",
-        result.get("kernel") or "unknown",
-        "Open kernel modules need a recent kernel; on Blackwell GPUs the open kernel module is the only supported one."
-        if not result.get("kernel") else "")
+        def add(key: str, label: str, status: str, value: str = "", detail: str = "") -> None:
+            items.append({"key": key, "label": label, "status": status, "value": value, "detail": detail})
 
-    if result.get("gpu_missing"):
-        add("gpu", "GPU driver", "warn", "driver not installed",
-            "No working NVIDIA driver detected — apply one in the GPU Driver tab.")
-    else:
-        gpus = result.get("gpus") or []
-        names = ", ".join(dict.fromkeys(g.get("name", "") for g in gpus if g.get("name")))
-        driver = gpus[0].get("driver", "") if gpus else ""
-        major = ds._major_driver_version(driver)
-        status = "ok"
-        detail = ""
-        if major is not None and major < VLLM_MIN_DRIVER:
-            status = "warn"
-            detail = f"Below the vLLM recommended minimum driver {VLLM_MIN_DRIVER}."
-        add("gpu", "GPU driver", status,
-            f"{names or 'NVIDIA GPU'} · driver {driver or 'unknown'}", detail)
+        add("os", "OS", "ok" if result.get("os") else "fail", result.get("os") or "unknown")
+        add("kernel", "Kernel", "ok" if result.get("kernel") else "fail",
+            result.get("kernel") or "unknown",
+            "Open kernel modules need a recent kernel; on Blackwell GPUs the open kernel module is the only supported one."
+            if not result.get("kernel") else "")
 
-    add("cuda", "CUDA toolkit", "ok",
-        result.get("cuda") or "not installed (optional — vLLM ships its own runtime)")
+        if result.get("gpu_missing"):
+            add("gpu", "GPU driver", "warn", "driver not installed",
+                "No working NVIDIA driver detected — apply one in the GPU Driver tab.")
+        else:
+            gpus = result.get("gpus") or []
+            names = ", ".join(dict.fromkeys(g.get("name", "") for g in gpus if g.get("name")))
+            driver = gpus[0].get("driver", "") if gpus else ""
+            major = ds._major_driver_version(driver)
+            status = "ok"
+            detail = ""
+            if major is not None and major < VLLM_MIN_DRIVER:
+                status = "warn"
+                detail = f"Below the vLLM recommended minimum driver {VLLM_MIN_DRIVER}."
+            add("gpu", "GPU driver", status,
+                f"{names or 'NVIDIA GPU'} · driver {driver or 'unknown'}", detail)
 
-    python = (result.get("python") or "").strip()
-    py_major = None
-    if python:
-        m = re.match(r"^(\d+)\.(\d+)", python)
-        if m:
-            py_major = (int(m.group(1)), int(m.group(2)))
-    # vLLM 0.29.0 requires_python: >=3.10,<3.15 (PyPI metadata).
-    py_ok = bool(py_major) and (3, 10) <= py_major < (3, 15)
-    add("python", "Python", "ok" if py_ok else "fail", python or "not found",
-        "" if py_ok else "Python 3.10+ (<3.15) is required for vLLM.")
+        add("cuda", "CUDA toolkit", "ok",
+            result.get("cuda") or "not installed (optional — vLLM ships its own runtime)")
 
-    uv_ok = not result.get("uv_missing", False)
-    add("uv", "uv", "ok" if uv_ok else "fail", result.get("uv") or "not found",
-        "" if uv_ok else "Install uv first: curl -LsSf https://astral.sh/uv/install.sh | sh")
+        python = (result.get("python") or "").strip()
+        py_major = None
+        if python:
+            m = re.match(r"^(\d+)\.(\d+)", python)
+            if m:
+                py_major = (int(m.group(1)), int(m.group(2)))
+        # vLLM 0.29.0 requires_python: >=3.10,<3.15 (PyPI metadata).
+        py_ok = bool(py_major) and (3, 10) <= py_major < (3, 15)
+        add("python", "Python", "ok" if py_ok else "fail", python or "not found",
+            "" if py_ok else "Python 3.10+ (<3.15) is required for vLLM.")
 
-    free_gb = _disk_free_gb(result.get("disk") or [])
-    disk_ok = free_gb is not None and free_gb >= 5
-    add("disk", "Disk", "ok" if disk_ok else "fail",
-        f"{free_gb:.1f} GB free" if free_gb is not None else "unknown",
-        "" if disk_ok else "5 GB free space is the minimum for driver/CUDA/vLLM packages.")
+        uv_ok = not result.get("uv_missing", False)
+        add("uv", "uv", "ok" if uv_ok else "fail", result.get("uv") or "not found",
+            "" if uv_ok else "Install uv first: curl -LsSf https://astral.sh/uv/install.sh | sh")
 
-    tool_ok = result.get("driver_tool", False)
-    add("driver_tool", "ubuntu-drivers", "ok" if tool_ok else "fail",
-        "available" if tool_ok else "not found",
-        "" if tool_ok else "The GPU Driver tab requires ubuntu-drivers (Ubuntu only).")
+        free_gb = _disk_free_gb(result.get("disk") or [])
+        disk_ok = free_gb is not None and free_gb >= 5
+        add("disk", "Disk", "ok" if disk_ok else "fail",
+            f"{free_gb:.1f} GB free" if free_gb is not None else "unknown",
+            "" if disk_ok else "5 GB free space is the minimum for driver/CUDA/vLLM packages.")
 
-    net = result.get("net") or {}
-    pypi_sources = ("https://pypi.org/simple/",
-                    "https://pypi.tuna.tsinghua.edu.cn/simple/",
-                    "https://mirrors.aliyun.com/pypi/simple/")
-    reachable = [u for u in pypi_sources if (net.get(u) or "").isdigit() and int(net[u]) < 500]
-    net_ok = bool(reachable)
-    add("network", "Network", "ok" if net_ok else "fail",
-        "reachable: " + ", ".join(u.split("//")[1].split("/")[0] for u in reachable) if net_ok
-        else "no PyPI source reachable",
-        "" if net_ok else "Configure a reachable mirror in the Mirror Sources panel.")
-    hf_code = net.get("https://hf-mirror.com/", "")
-    add("hf_mirror", "HF mirror", "ok" if hf_code.isdigit() and int(hf_code) < 500 else "warn",
-        "reachable" if hf_code.isdigit() and int(hf_code) < 500 else "unreachable",
-        "" if hf_code.isdigit() and int(hf_code) < 500 else "Model downloads may be slow/blocked.")
+        tool_ok = result.get("driver_tool", False)
+        add("driver_tool", "ubuntu-drivers", "ok" if tool_ok else "fail",
+            "available" if tool_ok else "not found",
+            "" if tool_ok else "The GPU Driver tab requires ubuntu-drivers (Ubuntu only).")
 
-    blocking = any(i["status"] == "fail" for i in items if i["key"] in ("disk", "python", "uv"))
-    return {"ok": True, "blocking": blocking, "items": items, "checked_at": ds._now_iso()}
+        net = result.get("net") or {}
+        pypi_sources = ("https://pypi.org/simple/",
+                        "https://pypi.tuna.tsinghua.edu.cn/simple/",
+                        "https://mirrors.aliyun.com/pypi/simple/")
+        reachable = [u for u in pypi_sources if (net.get(u) or "").isdigit() and int(net[u]) < 500]
+        net_ok = bool(reachable)
+        add("network", "Network", "ok" if net_ok else "fail",
+            "reachable: " + ", ".join(u.split("//")[1].split("/")[0] for u in reachable) if net_ok
+            else "no PyPI source reachable",
+            "" if net_ok else "Configure a reachable mirror in the Mirror Sources panel.")
+        hf_code = net.get("https://hf-mirror.com/", "")
+        add("hf_mirror", "HF mirror", "ok" if hf_code.isdigit() and int(hf_code) < 500 else "warn",
+            "reachable" if hf_code.isdigit() and int(hf_code) < 500 else "unreachable",
+            "" if hf_code.isdigit() and int(hf_code) < 500 else "Model downloads may be slow/blocked.")
+
+        blocking = any(i["status"] == "fail" for i in items if i["key"] in ("disk", "python", "uv"))
+        return {"ok": True, "blocking": blocking, "items": items, "checked_at": ds._now_iso()}
+
+    # audit 2026-11-26 P-05: preflight is the modal's heaviest read (75 s
+    # probe budget) and is re-requested on tab open — collapse repeats
+    # through the shared TTL cache; an in-flight pipeline bypasses it so
+    # the post-install state is never shown stale.
+    return await cached_deployment_read(
+        "preflight", ttl=10, bypass=any_task_inflight(), compute=compute)
 
 
 # ===========================================================================

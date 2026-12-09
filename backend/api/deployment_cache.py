@@ -120,13 +120,33 @@ async def _probe_in_thread(fn, timeout: int = 45):
     reading the output is unbounded, so a stalled remote (e.g. the AI server's
     sshd intermittently not sending its protocol banner) can hold a read
     endpoint, and its worker thread, indefinitely.
+
+    audit 2026-11-26 P-07: the round runs on the dedicated bounded probe
+    pool (remote_probe.probe_executor) — a wedged deployment probe
+    (45-75 s) must not abandon workers on the console/business default
+    to_thread pool.
     """
+    from ..remote_probe import run_probe_thread
     try:
-        return await asyncio.wait_for(asyncio.to_thread(fn), timeout=timeout)
+        return await asyncio.wait_for(run_probe_thread(fn), timeout=timeout)
     except TimeoutError as e:
         raise HTTPException(
             status_code=504,
             detail="Remote probe timed out — the AI server SSH is intermittently slow; retry shortly") from e
+
+
+def any_task_inflight() -> bool:
+    """audit 2026-11-26 P-05: True while any deployment pipeline is queued
+    or running — the /state, /drivers and /preflight read caches must be
+    bypassed during an install so live progress (log tails, post-reboot
+    state, fresh preflight) stays real-time. The lazy ds import keeps the
+    api->service import graph acyclic at module load (same pattern as
+    _active_task_payload)."""
+    from ..service import deployment_service as ds
+    return any(
+        ds.task_manager.inflight_task(kind) is not None
+        for kind in ("driver", "cuda", "vllm", "rollback_vllm", "reboot")
+    )
 
 
 def _require_remote() -> None:

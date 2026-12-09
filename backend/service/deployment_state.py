@@ -98,7 +98,12 @@ class DeploymentState:
 
     def get(self) -> dict[str, Any]:
         with self._lock:
-            return json.loads(json.dumps(self.data))
+            # audit 2026-11-26 P-11: shallow copy, not a full JSON round-trip.
+            # The state is small and read on every /state poll; the old
+            # json.loads(json.dumps(...)) deep copy cost real time per call.
+            # history is the one list callers may append/mutate, so it gets
+            # its own list.
+            return {**self.data, "history": list(self.data["history"])}
 
     def update_section(self, section: str, **values: Any) -> None:
         with self._lock:

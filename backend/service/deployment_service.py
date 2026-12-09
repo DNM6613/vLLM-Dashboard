@@ -34,7 +34,10 @@ from ..config.remote_client import config_manager
 from ..executor.remote_executor import get_remote_executor
 
 _PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-DATA_DIR = os.path.join(_PROJECT_ROOT, "data")
+# audit 2026-11-26 T-08: tests set VDB_DATA_DIR to a scratch dir so the
+# module-level singletons (created at import time) never read/write the
+# operator's real data/ files. Unset in production — behavior unchanged.
+DATA_DIR = os.environ.get("VDB_DATA_DIR") or os.path.join(_PROJECT_ROOT, "data")
 STATE_FILE = os.path.join(DATA_DIR, "deployment_state.json")
 TASKS_FILE = os.path.join(DATA_DIR, "deployment_tasks.json")
 LOG_DIR = os.path.join(DATA_DIR, "deployment_logs")

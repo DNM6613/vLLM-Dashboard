@@ -2,8 +2,12 @@
 
 Split out of ``model_service.py`` (file-size gate). Shared state and patch
 hooks live on the ``model_service`` facade and are resolved through it.
-The stop-side helpers (stop-wait command / wait loop / env unset) live in
-``model_stop_ops.py`` (file-size gate) and are re-exported below.
+The stop-side helpers (stop-wait command / wait loop / env unset) and the
+stop-window flag block (``_stopping_models`` + window helpers, moved to
+``model_stop_ops.py`` for the gate — audit 2026-11-26 closeout) live in
+``model_stop_ops.py`` and are re-exported below: importers and tests keep
+resolving every name through this facade, and the re-exported set is the
+very object ``model_stop_ops`` mutates.
 """
 
 from __future__ import annotations
@@ -23,68 +27,32 @@ from .model_stop_ops import (
     _build_stop_wait_command as _build_stop_wait_command,
 )
 from .model_stop_ops import (
+    _stopping_models as _stopping_models,
+)
+from .model_stop_ops import (
     _unset_launch_env_vars as _unset_launch_env_vars,
 )
 from .model_stop_ops import (
     _wait_for_remote_stop as _wait_for_remote_stop,
 )
+from .model_stop_ops import (
+    begin_deletion_window as begin_deletion_window,
+)
+from .model_stop_ops import (
+    begin_deployment_stop_window as begin_deployment_stop_window,
+)
+from .model_stop_ops import (
+    end_deletion_window as end_deletion_window,
+)
+from .model_stop_ops import (
+    end_deployment_stop_window as end_deployment_stop_window,
+)
+from .model_stop_ops import (
+    is_stopping as is_stopping,
+)
 from .vllm_access_log import vllm_access_log
 
 logger = logging.getLogger(__name__)
-
-# Audit 2026-10-22 BCK-5: models currently being stopped by a user action.
-# _verify_start_probe must not interpret the expected "process gone" as a
-# start crash while a manual stop is in flight — that path would roll the
-# status back to STOPPED, record a crash, and let the watchdog re-launch
-# the model the user just stopped. The same flag guards the status-sync
-# crash hooks (model_status_sync): during the stop window the process is
-# already dead while the status is still RUNNING/LOADING, and without the
-# guard the sync records a "crash" for a deliberate stop (incident
-# 2026-10-22 stop↔auto-restart loop on a locked model).
-_stopping_models: set[str] = set()
-
-
-def is_stopping(model_id: str) -> bool:
-    """True while a user-initiated stop is in flight for the model."""
-    return model_id in _stopping_models
-
-
-def begin_deployment_stop_window() -> list[str]:
-    """Enter the deployment stop window (audit 2026-10-23 B-1).
-
-    The deployment pipelines kill vLLM straight through the executor
-    (``stop_vllm``), bypassing ``stop_model`` — so without this the next
-    status sync reads the deliberate kill as a crash of every locked model
-    it stopped (RUNNING/LOADING→STOPPED on positive evidence), letting the
-    watchdog re-launch a model while ``uv pip install`` / ``apt purge`` is
-    still running. Flipping the affected models to STOPPED inside the
-    window (the pipeline's kill is global) attributes the stop to the
-    deployment: no crash is recorded and nothing auto-restarts. The model
-    is deliberately NOT re-started after the pipeline — the user starts it
-    again explicitly. Returns the affected model ids; pass them to
-    ``end_deployment_stop_window`` when the pipeline ends (success,
-    failure, or cancel).
-    """
-    affected: list[str] = []
-    for model in _ms.state_machine.get_all_models():
-        if model.status in (ModelStatus.RUNNING, ModelStatus.LOADING):
-            _stopping_models.add(model.id)
-            _ms.state_machine.update_model_status(model.id, ModelStatus.STOPPED)
-            _ms.state_machine.clear_current_model(model.id)
-            # A deployment stop is a deliberate action, not a crash: drop
-            # any pending crash history / suspension (same as a manual stop).
-            _ms._watchdog_clear(model.id)
-            affected.append(model.id)
-    return affected
-
-
-def end_deployment_stop_window(model_ids: list[str]) -> None:
-    """Close the window opened by ``begin_deployment_stop_window`` (audit
-    2026-10-23 B-1): the models were already flipped to STOPPED at window
-    start, so no transition is pending — a plain discard is safe."""
-    for model_id in model_ids:
-        _stopping_models.discard(model_id)
-
 
 async def _verify_start_probe(model_id: str, api_host: str, api_port: int) -> None:
     # The console PTY auto-sends the start command a few seconds after
@@ -136,6 +104,12 @@ async def _start_model(model_id: str) -> dict:
     if model.status in (ModelStatus.RUNNING, ModelStatus.LOADING):
         raise HTTPException(status_code=409, detail=f"Model is already {model.status.value}")
 
+    # audit 2026-11-26 B-03 (D-11 residual): snapshot for the post-probe
+    # re-check below. last_started_at advances on every LOADING transition
+    # (state_machine), so a newer value proves the model was (externally)
+    # started during the ~40s probe window.
+    snapshot_last_started = model.last_started_at
+
     # Audit 2026-10-22 BCK-2: refresh=True bypasses the cache and runs a
     # full SSH round in this thread — bound it with the event-loop wall
     # clock so a wedged round cannot stall the start path indefinitely.
@@ -182,6 +156,20 @@ async def _start_model(model_id: str) -> dict:
         raise HTTPException(
             status_code=409,
             detail="Model is being stopped — start aborted")
+    # audit 2026-11-26 B-03: D-11's re-check above covers an IN-FLIGHT
+    # stop, not one that COMPLETED during the probe: an external start
+    # (console PTY) followed by a finished stop leaves STOPPED with the
+    # flag already cleared, so the re-check above would pass and silently
+    # revive the model the user just stopped. A newer last_started_at
+    # proves a start happened inside the window — refuse (retryable 409).
+    if model.last_started_at is not None and (
+            snapshot_last_started is None
+            or model.last_started_at > snapshot_last_started):
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                "Model was started during the SSH connectivity probe — "
+                "start aborted; start again if intended"))
 
     config = launch_config_manager.load_config(model_id)
     if not config or not config.get("start_command"):

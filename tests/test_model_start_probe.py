@@ -26,7 +26,10 @@ def _resolve_target_guard(config):
 
 class TestStartModelProbe(unittest.IsolatedAsyncioTestCase):
     async def test_probe_task_uses_server_config(self):
-        fake_model = SimpleNamespace(status=ModelStatus.STOPPED)
+        # last_started_at=None (audit 2026-11-26 B-03): the post-probe
+        # re-check snapshots it; None = never started, guard is a no-op.
+        fake_model = SimpleNamespace(status=ModelStatus.STOPPED, locked=False,
+                                     last_started_at=None)
         executor = MagicMock()
         executor._get_activate_cmd.return_value = ""
         server_cfg = ServerConfig(host="10.131.1.7")
@@ -65,7 +68,9 @@ class TestStartModelProbe(unittest.IsolatedAsyncioTestCase):
         # panel stats (previous instance's aggregates dropped, the poll
         # skips the pre-restart tail).
         from backend.service.vllm_access_log import vllm_access_log
-        fake_model = SimpleNamespace(status=ModelStatus.STOPPED)
+        # last_started_at=None (audit 2026-11-26 B-03): see above.
+        fake_model = SimpleNamespace(status=ModelStatus.STOPPED, locked=False,
+                                     last_started_at=None)
         executor = MagicMock()
         executor._get_activate_cmd.return_value = ""
         server_cfg = ServerConfig(host="10.131.1.7")

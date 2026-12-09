@@ -17,6 +17,7 @@ from typing import Any
 
 import httpx
 
+from ..remote_probe import run_probe_thread
 from . import remote_client as _rc
 from .server_config import ConnectionDetail, DetailedConnectionStatus, ServerStatus
 from .settings import settings
@@ -163,7 +164,10 @@ class ConnectionProbeMixin:
                    else self._build_version_probe_cmd())
 
             ssh_start = time.time()
-            result = await asyncio.to_thread(executor.execute, cmd)
+            # audit 2026-11-26 P-07: the SSH exec probe runs on the
+            # dedicated bounded probe pool — a half-dead sshd must not pile
+            # hung workers onto the console/business default to_thread pool.
+            result = await run_probe_thread(executor.execute, cmd)
             ssh_latency_ms = round((time.time() - ssh_start) * 1000, 2)
 
             if result["success"]:

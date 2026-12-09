@@ -188,4 +188,19 @@ class ConsoleSessionManager:
             return sum(1 for s in self._sessions.values()
                        if s is not self._CREATING)
 
+    def close_all(self) -> None:
+        """audit 2026-11-26 B-06: close every live session (shutdown path).
+
+        The app lifespan used to drop the process without closing the
+        console SSH PTYs — the remote shells stayed open (and the
+        reader threads' socket reads died mid-stream). Called from
+        ``main.lifespan``'s finally block."""
+        with self._lock:
+            sessions = [s for s in self._sessions.values()
+                        if s is not self._CREATING]
+            self._sessions.clear()
+        for s in sessions:
+            with contextlib.suppress(Exception):
+                s.close()
+
 console_session_manager = ConsoleSessionManager()

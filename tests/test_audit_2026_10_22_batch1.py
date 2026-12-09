@@ -215,6 +215,13 @@ class TestStrictFirstConnect(unittest.TestCase):
 
                 def save(self, path):
                     saved.append(path)
+                    # S-01: persistence is atomic (tmp + os.replace) — really
+                    # create the file so the replace lands at the final path
+                    # exactly like paramiko's real save does.
+                    with open(path, "w") as f:
+                        f.write("10.99.99.99 ssh-ed25519 "
+                                "AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6"
+                                "UOoqKLsabgH5C9okWi0dh2l9GkJUl\n")
 
             class FakeClient:
                 def __init__(self):
@@ -263,7 +270,13 @@ class TestStrictFirstConnect(unittest.TestCase):
                 t.is_alive(),
                 "deadlock: strict first connect never returned (REM-1)")
             self.assertIn("client", result)
-            self.assertEqual(saved, [known_hosts])
+            # S-01: the host key is persisted atomically — save targets a
+            # temp file beside the final path and os.replace moves it in
+            # place; the final file must exist afterwards.
+            self.assertEqual(len(saved), 1)
+            self.assertEqual(Path(saved[0]).parent, Path(known_hosts).parent)
+            self.assertNotEqual(saved[0], known_hosts)
+            self.assertTrue(Path(known_hosts).is_file())
 
 
 class TestProbeThreadSelfHeal(unittest.TestCase):
@@ -368,7 +381,10 @@ class TestProbeThreadSelfHeal(unittest.TestCase):
 class TestStartProbeWallClock(unittest.IsolatedAsyncioTestCase):
     async def test_wedged_probe_times_out_to_503(self):
         fake_model = SimpleNamespace(id="m1", name="m1", path="/models/m1",
-                                     status=ModelStatus.STOPPED, locked=False)
+                                     status=ModelStatus.STOPPED, locked=False,
+                                     # B-03: _start_model snapshots this field
+                                     # (real ModelInfo defaults to None).
+                                     last_started_at=None)
 
         def blocking_probe(refresh=False):
             time.sleep(3)

@@ -1,4 +1,6 @@
+import asyncio
 import logging
+import threading
 import time
 from typing import Any
 
@@ -17,6 +19,25 @@ logger = logging.getLogger(__name__)
 METRICS_FETCH_TIMEOUT = httpx.Timeout(3.0, connect=2.0)
 
 _STALE_INTERVAL = 300.0
+
+# audit 2026-11-26 P-01: every tab polls /models/runtime-status every 5 s
+# and each poll pulled + fully parsed the remote vLLM /metrics (hundreds
+# of KB-MB of Prometheus text) for ~20 fields. All tabs now collapse onto
+# one shared fetch: the success payload is cached for this TTL and
+# concurrent callers within the window share a single in-flight fetch
+# (single-flight, same posture as api/deployment_cache). Disconnected
+# payloads are NEVER cached — failures must surface on the next poll.
+_METRICS_CACHE_TTL = 2.5
+_metrics_cache: dict[str, tuple[float, dict[str, Any]]] = {}
+_metrics_inflight: dict[str, "asyncio.Task[dict[str, Any]]"] = {}
+_metrics_cache_lock = threading.Lock()
+
+def _reset_metrics_cache() -> None:
+    """Test reset hook (audit 2026-11-26 P-01): clear the /metrics TTL
+    cache and the single-flight table."""
+    with _metrics_cache_lock:
+        _metrics_cache.clear()
+        _metrics_inflight.clear()
 
 class ModelStatusTracker:
 
@@ -75,8 +96,45 @@ def _to_ms(seconds: float | None) -> float | None:
     return round(seconds * 1000.0, 1) if seconds is not None else None
 
 async def fetch_model_status(config: ServerConfig | None = None) -> dict[str, Any]:
+    """Shared /metrics read (audit 2026-11-26 P-01): 2.5 s TTL cache +
+    single-flight. ``config=None`` (no remote host) still returns the
+    disconnected payload directly — that path never touches the cache."""
     if config is None:
         config = config_manager.get_config()
+    if not config.host:
+        target = resolve_api_target(config)
+        return _disconnected_payload(api_port=target.port, api_key=target.api_key)
+
+    target = resolve_api_target(config)
+    key = f"{config.host}:{target.port}"
+    with _metrics_cache_lock:
+        hit = _metrics_cache.get(key)
+        if hit is not None and time.monotonic() - hit[0] < _METRICS_CACHE_TTL:
+            return hit[1]
+        task = _metrics_inflight.get(key)
+        if task is None:
+            task = asyncio.create_task(_fetch_model_status(config))
+            _metrics_inflight[key] = task
+
+            def _settle(done: "asyncio.Task[dict[str, Any]]", k: str = key) -> None:
+                with _metrics_cache_lock:
+                    if _metrics_inflight.get(k) is done:
+                        del _metrics_inflight[k]
+                if done.cancelled() or done.exception() is not None:
+                    return
+                payload = done.result()
+                # Only success payloads are cached — a disconnected payload
+                # must not mask the next poll's fresh probe.
+                if payload.get("status") == "connected":
+                    with _metrics_cache_lock:
+                        _metrics_cache[k] = (time.monotonic(), payload)
+
+            task.add_done_callback(_settle)
+    return await asyncio.shield(task)
+
+
+async def _fetch_model_status(config: ServerConfig) -> dict[str, Any]:
+    """One fresh /metrics round (no cache) — the single-flight compute."""
     target = resolve_api_target(config)
     if not config.host:
         return _disconnected_payload(api_port=target.port, api_key=target.api_key)

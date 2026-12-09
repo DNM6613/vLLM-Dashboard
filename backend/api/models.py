@@ -141,8 +141,11 @@ async def stop_model(model_id: str = Query(..., max_length=MODEL_ID_MAX)):
     return await model_service.stop_model(model_id)
 
 @router.post("/lock")
-def set_model_lock(model_id: str = Query(..., max_length=MODEL_ID_MAX),
-                   locked: bool = Query(True)):
+async def set_model_lock(model_id: str = Query(..., max_length=MODEL_ID_MAX),
+                         locked: bool = Query(True)):
+    # audit 2026-11-26 B-05: async on purpose — the unlock path cancels a
+    # pending watchdog restart Task, which must happen on the event-loop
+    # thread (a sync route would call Task.cancel from a worker thread).
     return model_service.apply_model_lock(model_id, locked)
 
 @router.post("/benchmark")
