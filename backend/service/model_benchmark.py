@@ -28,12 +28,15 @@ BENCHMARK_PROMPT = ("The quick brown fox jumps over the lazy dog. "
                     "This is a test of the model's generation speed.")
 BENCHMARK_MAX_TOKENS = 128
 
-_BENCHMARK_RESULTS_FILE = (
-    Path(__file__).resolve().parent.parent.parent / "data" / "benchmark_results.json"
+# audit 2026-11-26 T-08: VDB_DATA_DIR (set by tests/conftest.py) redirects
+# the persisted benchmark files to a scratch dir, same pattern as
+# deployment_service.DATA_DIR — pytest must never touch the REAL data/ files.
+_DATA_DIR = Path(
+    os.environ.get("VDB_DATA_DIR")
+    or Path(__file__).resolve().parent.parent.parent / "data"
 )
-_AUTO_BENCH_PENDING_FILE = (
-    Path(__file__).resolve().parent.parent.parent / "data" / "auto_bench_pending.json"
-)
+_BENCHMARK_RESULTS_FILE = _DATA_DIR / "benchmark_results.json"
+_AUTO_BENCH_PENDING_FILE = _DATA_DIR / "auto_bench_pending.json"
 
 
 def _load_persisted_json(path: Path, default):

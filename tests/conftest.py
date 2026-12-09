@@ -29,8 +29,12 @@ import tempfile
 _REAL_DATA_DIR = os.path.join(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data")
 _TMP_DATA_DIR = tempfile.mkdtemp(prefix="vdb-pytest-data-")
+# audit 2026-11-26 T-08 residual: auto_bench_pending.json /
+# benchmark_results.json (model_benchmark.py, now VDB_DATA_DIR-aware too)
+# were the last persisted files pytest still touched — copy + redirect.
 for _name in ("models_state.json", "deployment_state.json",
-              "deployment_tasks.json"):
+              "deployment_tasks.json", "auto_bench_pending.json",
+              "benchmark_results.json"):
     _src = os.path.join(_REAL_DATA_DIR, _name)
     if os.path.exists(_src):
         shutil.copy2(_src, os.path.join(_TMP_DATA_DIR, _name))

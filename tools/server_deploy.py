@@ -73,6 +73,12 @@ def _validate_env_inputs() -> None:
           os.environ.get("DEPLOY_HEALTH_ATTEMPTS", "6"), r"[0-9]+")
     check("DEPLOY_HEALTH_INTERVAL",
           os.environ.get("DEPLOY_HEALTH_INTERVAL", "5"), r"[0-9]+")
+    # Audit 2026-11-26 O-05: image retention + disk watermark knobs.
+    check("DEPLOY_KEEP_IMAGES",
+          os.environ.get("DEPLOY_KEEP_IMAGES", "5"), r"[0-9]+")
+    check("DEPLOY_MIN_FREE_PCT",
+          os.environ.get("DEPLOY_MIN_FREE_PCT", "15"), r"[0-9]+",
+          lambda v: int(v) <= 95)
     if errors:
         print("ENV_INVALID — refusing to deploy (audit 2026-11-04 D-39):")
         for name in errors:
@@ -498,6 +504,16 @@ def run_container_cmd(image: str, api_key_arg: str) -> str:
 HEALTH_ATTEMPTS = int(os.environ.get("DEPLOY_HEALTH_ATTEMPTS", "6"))
 HEALTH_INTERVAL = int(os.environ.get("DEPLOY_HEALTH_INTERVAL", "5"))
 
+# Audit 2026-11-26 O-05: unique-per-deploy tags (v{git}-{timestamp}) used to
+# accumulate forever on the target (hundreds of MB each) — a full disk
+# during "rollback = stop+rm old container first" takes the panel down and
+# makes manual recovery need disk space first. Two guards: after a
+# SUCCESSFUL deploy keep only the newest DEPLOY_KEEP_IMAGES tags (0 disables
+# pruning), and refuse to start a deploy when target / has less than
+# DEPLOY_MIN_FREE_PCT free (fail-fast BEFORE tar/build, never mid-failure).
+DEPLOY_KEEP_IMAGES = int(os.environ.get("DEPLOY_KEEP_IMAGES", "5"))
+DEPLOY_MIN_FREE_PCT = int(os.environ.get("DEPLOY_MIN_FREE_PCT", "15"))
+
 
 def health_gate(c: paramiko.SSHClient) -> bool:
     """Poll /health up to HEALTH_ATTEMPTS x HEALTH_INTERVAL s."""
@@ -551,6 +567,54 @@ def _roll_back(c: paramiko.SSHClient, old_image: str, api_key_arg: str) -> None:
     print("ROLLBACK_FAILED — both new and previous image unhealthy")
     sys.exit(1)
 
+def _check_disk_watermark(c: paramiko.SSHClient) -> None:
+    """Audit 2026-11-26 O-05: fail-fast disk watermark check BEFORE the tar
+    is built/uploaded/built-remotely. A target that is already near-full
+    would otherwise die mid-build (or worse — full disk × the rollback
+    stop+rm sequence = panel down AND no room to recover manually).
+    Unreadable probe = warn-and-continue (this guard must not itself be a
+    single point of deploy failure); a MEASURED low watermark is fatal."""
+    if DEPLOY_MIN_FREE_PCT <= 0:
+        return  # 0 = watermark check disabled (explicit opt-out)
+    rc, o, _ = remote(c, "df -P / | awk 'NR==2{print $5}'", timeout=30)
+    used = (o or "").strip().rstrip("%")
+    if rc != 0 or not used.isdigit():
+        print(f"      WARNING: df watermark probe unreadable (rc={rc}, "
+              f"out={o.strip()[:80]!r}) — proceeding without the check "
+              "(audit 2026-11-26 O-05)")
+        return
+    max_used = 100 - DEPLOY_MIN_FREE_PCT
+    if int(used) >= max_used:
+        print(f"DISK_WATERMARK_FAILED — target / is {used}% used "
+              f"(refusing to deploy with < {DEPLOY_MIN_FREE_PCT}% free; "
+              "audit 2026-11-26 O-05). Free space on the target first "
+              f"(e.g. prune old images: DEPLOY_KEEP_IMAGES, or "
+              "`docker image prune -a`), then rerun.")
+        sys.exit(1)
+    print(f"      [OK] disk watermark: / is {used}% used "
+          f"(< {max_used}% required)")
+
+def _prune_old_images(c: paramiko.SSHClient) -> None:
+    """Audit 2026-11-26 O-05: after a SUCCESSFUL deploy keep only the newest
+    DEPLOY_KEEP_IMAGES ``vllm-dashboard`` tags (default 5, env-overridable;
+    0 disables). Ordering is by ``docker images`` CreatedAt (tags are
+    chronological by construction, but CreatedAt is the robust key across
+    git/legacy tag formats). Best-effort by design: pruning must never fail
+    a deploy that already succeeded — the current tag is the newest and
+    always inside the keep window, and the rollback target (the previous
+    image) sits right behind it."""
+    if DEPLOY_KEEP_IMAGES <= 0:
+        return
+    cmd = (f"docker images {CONTAINER} --format '{{{{.CreatedAt}}}}\\t{{{{.ID}}}}' "
+           f"| sort -r | tail -n +{DEPLOY_KEEP_IMAGES + 1} "
+           "| cut -f2 | sort -u | xargs -r docker rmi 2>/dev/null; true")
+    try:
+        remote(c, cmd, timeout=120)
+        print(f"      [OK] image retention: keeping newest "
+              f"{DEPLOY_KEEP_IMAGES} {CONTAINER} tags")
+    except Exception as e:
+        print(f"      WARNING: image pruning failed (non-fatal): {e}")
+
 def deploy(c: paramiko.SSHClient) -> None:
     # Audit 2026-11-04 D-16: the 300-line file-size gate is a local
     # preflight — an over-limit backend file must not even be shipped.
@@ -595,6 +659,9 @@ def deploy(c: paramiko.SSHClient) -> None:
 
 
 def _run_deploy(c: paramiko.SSHClient, image: str) -> None:
+    # Audit 2026-11-26 O-05: disk watermark first — refuse to start before
+    # any local work when the target cannot hold the build.
+    _check_disk_watermark(c)
     print(f"[1/5] Building local tar {TAR_LOCAL} ...")
     build_tar(TAR_LOCAL)
     print(f"      tar size = {os.path.getsize(TAR_LOCAL) // 1024} KB")
@@ -717,6 +784,9 @@ def _run_deploy(c: paramiko.SSHClient, image: str) -> None:
         healthy = False
     if healthy:
         sync_health_watch(c)
+        # Audit 2026-11-26 O-05: only on success — prune the ever-growing
+        # unique-tag pile now that this deploy is verified.
+        _prune_old_images(c)
         print(f"DEPLOY_OK {image}")
         return
 
