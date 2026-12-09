@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { useModelStore } from '../stores/model';
+import { errMsgLocalized, useModelStore } from '../stores/model';
 import { checkCliTools, downloadModel, getDownloadStatus, getInstallStatus, installCliTool, stopDownload } from '../api/models';
 import type { CliStatus } from '../types';
 import { useI18n } from '../i18n/context';
@@ -166,9 +166,13 @@ export function useModelDownload({ defaultSavePath, onSavePathPersisted, hfToken
     setDownloadTotalSizeBytes(0);
     setDownloadStalledSecs(null);
     setActiveDownloadName(repoName);
-    setShowDownloadModal(false);
     try {
       const result = await downloadModel(repoName, savePathForDownload, hfMirror);
+      // Audit 2026-11-26 F-02: close the modal only AFTER the backend
+      // accepted the request. It used to close before the request went
+      // out, so a 400 rejection (invalid repo/path) looked like the
+      // modal silently dismissing itself.
+      setShowDownloadModal(false);
       setDownloadModelName('');
       setDownloadModelSavePath('');
       if (result.model_save_path) onSavePathPersisted(result.model_save_path);
@@ -220,8 +224,13 @@ export function useModelDownload({ defaultSavePath, onSavePathPersisted, hfToken
         }
       };
       downloadPollTimeoutRef.current = setTimeout(pollDownload, 3000);
-    } catch {
+    } catch (error) {
       setDownloading(false); setDownloadProgress(0); setActiveDownloadName('');
+      // Audit 2026-11-26 F-02: surface the rejection through the ModelList
+      // error banner (the model store's error field — same channel
+      // useModelManager uses for failed launch-config loads) instead of
+      // swallowing it. The modal stays open so the user can retry.
+      useModelStore.setState({ error: errMsgLocalized(error) || tRef.current('Download failed') });
     }
   };
 

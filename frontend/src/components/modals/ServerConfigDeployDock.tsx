@@ -42,7 +42,13 @@ export function ServerConfigDeployDock({
 }: ServerConfigDeployDockProps) {
   const { t } = useI18n();
   const overlayRef = useRef<HTMLDivElement | null>(null);
-  const firstPanelRef = useRef<HTMLDivElement | null>(null);
+  // Audit 2026-11-26 F-05: one ref per slot instead of a single ref swapped
+  // between them. useModalFocus keys its effect on the ref IDENTITY, so
+  // passing the currently-first-visible panel's ref makes focus re-run when
+  // the config panel unmounts after a save (previously focus was stranded on
+  // the unmounted close button and dropped to <body>).
+  const configPanelRef = useRef<HTMLDivElement | null>(null);
+  const deployPanelRef = useRef<HTMLDivElement | null>(null);
 
   // The deploy panel only mounts while visible — its hook polls the server
   // every 5s and must not run while the slot is collapsed. `mounted` keeps
@@ -73,7 +79,7 @@ export function ServerConfigDeployDock({
     if (deployOpen) onCloseDeployEnv();
     else onCloseAll();
   });
-  useModalFocus(firstPanelRef);
+  useModalFocus(configOpen ? configPanelRef : deployPanelRef);
 
   return (
     <div
@@ -82,7 +88,7 @@ export function ServerConfigDeployDock({
     >
       <div className="flex w-full max-w-[1520px] items-stretch justify-center">
         {configOpen && (
-          <div ref={firstPanelRef} role="dialog" aria-modal="true" aria-label={t('Server Config')} tabIndex={-1}
+          <div ref={configPanelRef} role="dialog" aria-modal="true" aria-label={t('Server Config')} tabIndex={-1}
             className={`${PANEL_CLASS} max-w-xl min-w-0 flex-[0_1_36rem]`}>
             <ModalHeader
               icon={<Settings className="w-5 h-5" />}
@@ -120,7 +126,7 @@ export function ServerConfigDeployDock({
             }`}
           >
             <div
-              ref={!configOpen ? firstPanelRef : undefined}
+              ref={deployPanelRef}
               role="dialog"
               aria-modal="true"
               aria-label={t('Environment Deployment')}

@@ -73,6 +73,11 @@ export function useModalFocus<T extends HTMLElement>(rootRef: RefObject<T | null
     const previouslyFocused = document.activeElement as HTMLElement | null;
     rootRef.current?.querySelector<HTMLElement>('[data-modal-close]')?.focus();
     return () => { previouslyFocused?.focus(); };
-    // The ref is stable for the lifetime of the modal — run once on mount.
+    // Keyed on the ref IDENTITY: callers that swap which panel is "first"
+    // (e.g. ServerConfigDeployDock passes the config panel's ref while it
+    // is open, the deploy panel's ref afterwards) re-run this effect on the
+    // swap, moving focus to the newly visible panel's close button. The
+    // cleanup briefly restores the old target before the new run refocuses,
+    // so the net effect is a synchronous hand-off.
   }, [rootRef]);
 }

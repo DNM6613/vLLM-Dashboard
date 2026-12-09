@@ -17,7 +17,10 @@ interface StatProps {
   perSegment?: boolean;
 }
 
-function Stat({ label, num, num2, allowPartial = false, zeroMissingNum = false, format = fmtNum, suffix = '', perSegment = false }: StatProps) {
+// Audit 2026-11-04 P-04: memoized — all props are primitives or stable
+// module-level format references, so rows whose values did not change with
+// the 5s poll skip the re-render (and the inline segFmt churn).
+const Stat = memo(function Stat({ label, num, num2, allowPartial = false, zeroMissingNum = false, format = fmtNum, suffix = '', perSegment = false }: StatProps) {
   const isCombined = num2 !== undefined;
   const tail = perSegment ? '' : suffix;
   const segFmt = (v: number) => format(v) + (perSegment ? suffix : '');
@@ -62,7 +65,7 @@ function Stat({ label, num, num2, allowPartial = false, zeroMissingNum = false, 
       </div>
     </div>
   );
-}
+});
 
 export const ModelStatusCard = memo(function ModelStatusCard() {
   const model = useModelStatusStore(s => s.model);

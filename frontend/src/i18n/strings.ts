@@ -327,6 +327,11 @@ export const ZH: Record<string, string> = {
   'Locked: finish the GPU driver deployment first.': '已锁定：请先完成显卡驱动部署。',
   'CUDA version': 'CUDA 版本',
   'Minimum driver': '最低驱动',
+  // Audit 2026-11-26 F-04: CudaTab's per-version radio aria-label. ZH was
+  // missing this key, so zh fell back to the raw EN key string. 'CUDA' is
+  // a proper noun kept as-is in ZH (cf. 'CUDA version': 'CUDA 版本'); the
+  // explicit identity mapping keeps the key sets aligned.
+  'CUDA {ver}': 'CUDA {ver}',
   'driver ≥ {ver}': '驱动 ≥ {ver}',
   'installed driver {major} does not support': '已装驱动 {major} 不支持',
   'selected driver {major} does not support': '已选驱动 {major} 不支持',

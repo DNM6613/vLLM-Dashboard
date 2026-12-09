@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertCircle, Settings, Power, Loader2, Sun, Moon } from 'lucide-react';
 import { useI18n } from '../i18n/context';
 import { updateServerConfig } from '../api/serverConfig';
@@ -15,7 +15,6 @@ import { useModelDownload } from '../hooks/useModelDownload';
 import { mergeBenchmarkResults, useBenchmark } from '../hooks/useBenchmark';
 import { HardwareCards } from '../components/hardware/HardwareCards';
 import { SoftwareVersionBadges } from '../components/hardware/SoftwareVersionBadges';
-import { ConsolePanel } from '../components/console/ConsolePanel';
 import { ModelList } from '../components/model/ModelList';
 import { ModelStatusCard } from '../components/model/ModelStatusCard';
 import { ServerConfigDeployDock } from '../components/modals/ServerConfigDeployDock';
@@ -35,6 +34,30 @@ import { IconButton } from '../components/ui/IconButton';
 // machine answers on the network, which is well before the OS is usable, so
 // a fixed wait window tells the user to keep waiting.
 const POWER_ON_WAIT_MS = 99 * 1000;
+
+// Audit 2026-11-04 P-02: the xterm console was a static import, so the
+// ~548 KB terminal chunk (xterm + addons + css) shipped in the entry graph
+// and loaded for every first-time visitor. Lazy-loading keeps it out of the
+// initial paint; the fallback mirrors the panel shell (same container
+// classes) so the layout does not shift when the chunk lands.
+const ConsolePanel = lazy(() =>
+  import('../components/console/ConsolePanel').then((m) => ({ default: m.ConsolePanel })),
+);
+
+function ConsolePanelFallback() {
+  const { t } = useI18n();
+  return (
+    <div
+      role="status"
+      className="bg-bg-card rounded-xl border border-border overflow-hidden lg:sticky lg:top-4 flex flex-col shadow-md lg:h-[calc(100vh-104px)]"
+    >
+      <div className="flex-1 min-h-0 h-[50vh] lg:h-auto p-4 bg-[rgb(var(--c-console))] flex items-center justify-center gap-2 text-sm text-text-muted">
+        <Loader2 className="w-4 h-4 animate-spin" />
+        {t('Loading…')}
+      </div>
+    </div>
+  );
+}
 
 export function HomePage() {
   const { t, lang, toggleLang } = useI18n();
@@ -320,7 +343,9 @@ export function HomePage() {
         </div>
 
         <div className="lg:w-1/2 flex-shrink-0">
-          <ConsolePanel models={models} onSendResize={sendConsoleResize} />
+          <Suspense fallback={<ConsolePanelFallback />}>
+            <ConsolePanel models={models} onSendResize={sendConsoleResize} />
+          </Suspense>
         </div>
       </div>
 

@@ -91,3 +91,41 @@ describe('ServerConfigDeployDock slot states (F-01)', () => {
     });
   });
 });
+
+// Audit 2026-11-26 F-05: useModalFocus keys on the ref identity, and the
+// dock now passes the first-visible panel's ref (config while open, deploy
+// afterwards). After a save unmounts the config panel, focus must follow
+// into the deploy panel's close button instead of dropping to <body>.
+describe('ServerConfigDeployDock focus hand-off (F-05)', () => {
+  it('after the config panel unmounts, focus moves to the deploy panel close button', async () => {
+    // Anchor focus OUTSIDE the dock so a stray drop to <body> (or a failed
+    // restore) is distinguishable from a successful hand-off.
+    const outside = document.createElement('button');
+    document.body.appendChild(outside);
+    outside.focus();
+    try {
+      const { rerender } = render(
+        <I18nProvider>
+          <ServerConfigDeployDock {...dockProps(true, true)} />
+        </I18nProvider>,
+      );
+      await screen.findByTestId('deploy-slot');
+      const configDialog = screen.getByRole('dialog', { name: 'Server Config' });
+      expect(document.activeElement)
+        .toBe(configDialog.querySelector<HTMLButtonElement>('[data-modal-close]'));
+
+      // "Save": config panel unmounts, deploy slot stays visible (F-01).
+      rerender(
+        <I18nProvider>
+          <ServerConfigDeployDock {...dockProps(false, true)} />
+        </I18nProvider>,
+      );
+      const deployDialog = screen.getByRole('dialog', { name: 'Environment Deployment' });
+      expect(document.activeElement)
+        .toBe(deployDialog.querySelector<HTMLButtonElement>('[data-modal-close]'));
+      expect(document.activeElement).not.toBe(document.body);
+    } finally {
+      outside.remove();
+    }
+  });
+});

@@ -1,9 +1,8 @@
 import { useRef, useState, type ReactNode } from 'react';
-import { Settings, Settings2, Save, Loader2, Terminal, Globe, Power } from 'lucide-react';
+import { Save, Loader2, Terminal, Globe, Power } from 'lucide-react';
 import type { ServerConfig } from '../../types';
 import { useI18n } from '../../i18n/context';
 import { Button } from '../ui/Button';
-import { Modal } from '../ui/Modal';
 import { ConfirmDialog } from '../ui/ConfirmDialog';
 
 const CRED_FIELDS = ['ssh_password', 'bmc_password'] as const;
@@ -27,9 +26,11 @@ interface ServerConfigPanelProps {
 
 /**
  * Dialog body of the server-config panel: form sections, message, footer
- * and the credential-clear confirm. Rendered either inside the standalone
- * Modal (ServerConfigModal) or the docked left slot (ServerConfigDeployDock);
- * the dock owns the header row, so the header stays with the container.
+ * and the credential-clear confirm. Rendered in the docked left slot
+ * (ServerConfigDeployDock); the dock owns the header row, so the header
+ * stays with the container.
+ * (Audit 2026-11-26 F-06: the standalone ServerConfigModal wrapper that
+ * also hosted this panel had zero references repo-wide and was removed.)
  */
 export function ServerConfigPanel({ config, onConfigChange, onSave, saving, message, onClose }: ServerConfigPanelProps) {
   const { t } = useI18n();
@@ -181,25 +182,3 @@ export function ServerConfigPanel({ config, onConfigChange, onSave, saving, mess
   );
 }
 
-interface ServerConfigModalProps extends ServerConfigPanelProps {
-  onOpenDeployEnv: () => void;
-}
-
-export function ServerConfigModal({ onOpenDeployEnv, ...panelProps }: ServerConfigModalProps) {
-  const { t } = useI18n();
-  return (
-    <Modal
-      title={t('Server Config')}
-      icon={<Settings className="w-5 h-5" />}
-      maxWidth="max-w-xl"
-      onClose={panelProps.onClose}
-      headerAction={
-        <Button size="sm" onClick={onOpenDeployEnv}>
-          <Settings2 className="w-3.5 h-3.5" /> {t('Environment Deployment')}
-        </Button>
-      }
-    >
-      <ServerConfigPanel {...panelProps} />
-    </Modal>
-  );
-}
