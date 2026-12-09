@@ -203,6 +203,85 @@ class TestDiskWatermark(unittest.TestCase):
         calls, _ = self._check("99%\n", min_free=0)
         self.assertEqual(calls, [])  # no remote probe at all
 
+    def test_default_probe_path_is_root(self):
+        # audit 2026-12-09 O-05 follow-up: the default must stay "/" —
+        # zero behavior change vs the previous hardcoded probe.
+        calls, text = self._check("10%\n")
+        self.assertTrue(calls[0].startswith("df -P / "))
+        self.assertIn(": / is 10% used", text)
+
+    def test_custom_probe_path_is_used(self):
+        # BUILD_DIR on a separate filesystem: DEPLOY_DISK_PROBE_PATH must
+        # move BOTH the df probe and the log/error wording.
+        calls = []
+
+        def fake_remote(c, cmd, timeout=120):
+            calls.append(cmd)
+            if cmd.startswith("df -P"):
+                return 0, "10%\n", ""
+            return 0, "", ""
+
+        buf = io.StringIO()
+        with mock.patch.object(sd, "remote", fake_remote), \
+                mock.patch.object(sd, "DISK_PROBE_PATH", "/var"), \
+                mock.patch.object(sd, "DEPLOY_MIN_FREE_PCT", 15), \
+                redirect_stdout(buf):
+            sd._check_disk_watermark(mock.MagicMock())
+        self.assertEqual(len(calls), 1)
+        self.assertTrue(calls[0].startswith("df -P /var "))
+        self.assertIn("/var is 10% used", buf.getvalue())
+
+    def test_custom_probe_path_low_watermark_reports_custom_path(self):
+        buf = io.StringIO()
+        with mock.patch.object(
+                sd, "remote",
+                lambda c, cmd, timeout=120: (0, "90%\n", "")), \
+                mock.patch.object(sd, "DISK_PROBE_PATH", "/var"), \
+                mock.patch.object(sd, "DEPLOY_MIN_FREE_PCT", 15), \
+                redirect_stdout(buf), mock.patch.object(sys, "exit") as ex:
+            sd._check_disk_watermark(mock.MagicMock())
+        self.assertEqual(ex.call_args.args[0], 1)
+        text = buf.getvalue()
+        self.assertIn("DISK_WATERMARK_FAILED", text)
+        self.assertIn("target /var is 90% used", text)
+
+
+class TestDiskProbePathEnvValidation(unittest.TestCase):
+    """Audit 2026-12-09 O-05 follow-up: DEPLOY_DISK_PROBE_PATH joins the
+    D-39 import-strict validation — the value flows into a remote
+    ``df -P <path>`` command, so a space / metacharacter / relative path
+    must abort with the field name before any deploy work."""
+
+    def _validate(self, value):
+        buf = io.StringIO()
+        with mock.patch.object(sd, "DISK_PROBE_PATH", value), \
+                mock.patch.object(sys, "exit") as ex, \
+                redirect_stdout(buf):
+            sd._validate_env_inputs()
+        return ex, buf.getvalue()
+
+    def test_path_with_space_rejected(self):
+        ex, text = self._validate("/bad path")
+        self.assertEqual(ex.call_args.args[0], 1)
+        self.assertIn("ENV_INVALID", text)
+        self.assertIn("DEPLOY_DISK_PROBE_PATH", text)
+
+    def test_shell_metachar_rejected(self):
+        ex, _ = self._validate("/tmp;rm -rf /")
+        self.assertEqual(ex.call_args.args[0], 1)
+
+    def test_relative_path_rejected(self):
+        ex, _ = self._validate("var/log")
+        self.assertEqual(ex.call_args.args[0], 1)
+
+    def test_root_default_accepted(self):
+        ex, _ = self._validate("/")
+        ex.assert_not_called()
+
+    def test_custom_absolute_path_accepted(self):
+        ex, _ = self._validate("/home/uforce/vllm-dashboard-build")
+        ex.assert_not_called()
+
 
 class TestImageRetention(unittest.TestCase):
     """O-05: keep the newest N tags after a successful deploy."""

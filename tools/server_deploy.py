@@ -21,6 +21,12 @@ API = f"http://127.0.0.1:{API_PORT}"
 DATA_VOL = os.environ.get(
     "DEPLOY_DATA_VOL", f"/home/{USER}/vllm-dashboard/data:/app/data")
 BUILD_DIR = os.environ.get("DEPLOY_BUILD_DIR", f"/home/{USER}/vllm-dashboard-build")
+# Audit 2026-12-09 O-05 follow-up: filesystem the disk watermark probes.
+# ``df -P /`` used to be hardcoded — correct while BUILD_DIR and / share
+# one filesystem, but wrong (measurements mean nothing) when the target's
+# build dir lives on a separate mount. Override with the mount point that
+# docker build actually writes to.
+DISK_PROBE_PATH = os.environ.get("DEPLOY_DISK_PROBE_PATH", "/")
 TAR_LOCAL = "_server_deploy.tar"
 TAR_REMOTE = os.environ.get("DEPLOY_TAR_REMOTE", f"/home/{USER}/_server_deploy.tar")
 API_KEY = os.environ.get("DEPLOY_API_KEY", "")
@@ -58,6 +64,11 @@ def _validate_env_inputs() -> None:
     # DATA_VOL additionally carries the host:container mount separator.
     check("DEPLOY_DATA_VOL", DATA_VOL, r"/[\w./:\-]+")
     check("DEPLOY_BUILD_DIR", BUILD_DIR, r"/[\w./\-]+")
+    # Audit 2026-12-09 O-05 follow-up: the probe path flows into a remote
+    # ``df -P <path>`` command — same injection/typo boundary as the other
+    # path vars. The ``*`` (vs ``+`` elsewhere) additionally accepts the
+    # bare ``/`` default.
+    check("DEPLOY_DISK_PROBE_PATH", DISK_PROBE_PATH, r"/[\w./\-]*")
     check("DEPLOY_TAR_REMOTE", TAR_REMOTE, r"/[\w./\-]+")
     check("DEPLOY_KEY_FILE", KEY_FILE, r"/[\w./\-]+")
     # The key lands in a 0600 env-file AND is resolved into a remote
@@ -509,8 +520,9 @@ HEALTH_INTERVAL = int(os.environ.get("DEPLOY_HEALTH_INTERVAL", "5"))
 # during "rollback = stop+rm old container first" takes the panel down and
 # makes manual recovery need disk space first. Two guards: after a
 # SUCCESSFUL deploy keep only the newest DEPLOY_KEEP_IMAGES tags (0 disables
-# pruning), and refuse to start a deploy when target / has less than
-# DEPLOY_MIN_FREE_PCT free (fail-fast BEFORE tar/build, never mid-failure).
+# pruning), and refuse to start a deploy when the target disk (probe path:
+# DEPLOY_DISK_PROBE_PATH, default "/") has less than DEPLOY_MIN_FREE_PCT
+# free (fail-fast BEFORE tar/build, never mid-failure).
 DEPLOY_KEEP_IMAGES = int(os.environ.get("DEPLOY_KEEP_IMAGES", "5"))
 DEPLOY_MIN_FREE_PCT = int(os.environ.get("DEPLOY_MIN_FREE_PCT", "15"))
 
@@ -576,7 +588,12 @@ def _check_disk_watermark(c: paramiko.SSHClient) -> None:
     single point of deploy failure); a MEASURED low watermark is fatal."""
     if DEPLOY_MIN_FREE_PCT <= 0:
         return  # 0 = watermark check disabled (explicit opt-out)
-    rc, o, _ = remote(c, "df -P / | awk 'NR==2{print $5}'", timeout=30)
+    # Audit 2026-12-09 O-05 follow-up: probe the configurable path
+    # (DEPLOY_DISK_PROBE_PATH, default "/") instead of a hardcoded "/" —
+    # a separate build-dir filesystem must be measured where the build
+    # actually lands.
+    rc, o, _ = remote(c, f"df -P {DISK_PROBE_PATH} | awk 'NR==2{{print $5}}'",
+                      timeout=30)
     used = (o or "").strip().rstrip("%")
     if rc != 0 or not used.isdigit():
         print(f"      WARNING: df watermark probe unreadable (rc={rc}, "
@@ -585,13 +602,13 @@ def _check_disk_watermark(c: paramiko.SSHClient) -> None:
         return
     max_used = 100 - DEPLOY_MIN_FREE_PCT
     if int(used) >= max_used:
-        print(f"DISK_WATERMARK_FAILED — target / is {used}% used "
+        print(f"DISK_WATERMARK_FAILED — target {DISK_PROBE_PATH} is {used}% used "
               f"(refusing to deploy with < {DEPLOY_MIN_FREE_PCT}% free; "
               "audit 2026-11-26 O-05). Free space on the target first "
               f"(e.g. prune old images: DEPLOY_KEEP_IMAGES, or "
               "`docker image prune -a`), then rerun.")
         sys.exit(1)
-    print(f"      [OK] disk watermark: / is {used}% used "
+    print(f"      [OK] disk watermark: {DISK_PROBE_PATH} is {used}% used "
           f"(< {max_used}% required)")
 
 def _prune_old_images(c: paramiko.SSHClient) -> None:
@@ -828,6 +845,16 @@ def sync_health_watch(c: paramiko.SSHClient) -> None:
     if o.strip() != sha:
         print(f"      WARNING: watcher sha mismatch after sync (local {sha[:12]}… vs remote {o.strip()[:12]}…) — fix manually")
         return
+    # Audit 2026-12-09 O-04 follow-up: the watcher's escalation signal is
+    # a host-local marker + log line unless an out-of-band webhook is
+    # configured ON THE TARGET (a config file the deploy chain deliberately
+    # does not manage — no URL may travel through this machine's env into
+    # the target without an operator decision).
+    print("      NOTE: watcher escalation = local marker + log only unless configured —")
+    print("        to get an out-of-band POST on ESCALATED/recovery, write a webhook URL")
+    print(f"        (single line) to /home/{USER}/.vdb-health-watch.webhook on the target.")
+    print("        Limitation: panel container absent + no webhook = no out-of-band")
+    print("        channel (the panel API is unreachable exactly when it is needed).")
     _, o, _ = remote(c, "crontab -l 2>/dev/null | grep -F vdb-health-watch.sh")
     if o.strip():
         print(f"      health watcher synced + verified ({remote_path}, crontab entry present)")

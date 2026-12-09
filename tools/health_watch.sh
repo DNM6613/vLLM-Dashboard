@@ -17,8 +17,20 @@
 # fall into the healthy else-branch and silently reset the streak — in the
 # ROLLBACK_IMPOSSIBLE terminal state (no container) the last automated
 # defense line stayed blind forever. Absent now counts as down and
-# participates in escalation (reason=absent in the marker file). Outbound
-# notification of escalation beyond marker+log is out of minimal scope.
+# participates in escalation (reason=absent in the marker file).
+# Audit 2026-12-09 O-04 follow-up: best-effort outbound webhook. The
+# marker file + ESCALATED log line only reach someone who reads the target
+# host, and in the worst terminal state (container absent) the panel API
+# itself is unreachable — so "notify via the panel" can never be the
+# channel. Configure a webhook URL either as env VDB_WATCH_WEBHOOK or as
+# the first line of ~/.vdb-health-watch.webhook (a config FILE, so it
+# survives the deploy chain re-syncing this script). The watcher then
+# POSTs {"event","host","container","reason","streak","since","ts"} on
+# ESCALATED and on recovery (curl -sf, short timeout). Best-effort by
+# design: a webhook failure only logs, never blocks the watcher or affects
+# the streak counters. UNCONFIGURED = exactly today's behavior. LIMITATION:
+# with the panel container absent and no webhook set there is NO
+# out-of-band channel at all — the signals stay on this host only.
 # The script itself ships through the deploy chain (server_deploy.py
 # syncs it to the host + sha-verifies — the repo copy and the on-host
 # copy can no longer drift).
@@ -29,6 +41,34 @@ STATE="${VDB_WATCH_STATE:-$HOME/.vdb-health-watch.state}"
 ESCALATE="${VDB_WATCH_ESCALATE:-$HOME/.vdb-health-watch.escalated}"
 THRESHOLD="${VDB_WATCH_THRESHOLD:-10}"
 NOW="$(date '+%F %T')"
+
+# Outbound escalation/recovery notification (audit 2026-12-09 O-04
+# follow-up). Env var wins; otherwise a config file the operator lands on
+# the target host once (it is NOT touched by script re-syncs).
+WEBHOOK="${VDB_WATCH_WEBHOOK:-}"
+WEBHOOK_FILE="${VDB_WATCH_WEBHOOK_FILE:-$HOME/.vdb-health-watch.webhook}"
+if [ -z "$WEBHOOK" ] && [ -f "$WEBHOOK_FILE" ]; then
+  WEBHOOK="$(head -n1 "$WEBHOOK_FILE" 2>/dev/null | tr -d ' \r' || true)"
+fi
+WEBHOOK_TIMEOUT="${VDB_WATCH_WEBHOOK_TIMEOUT:-5}"
+
+notify_webhook() {
+  # $1=event (escalated|recovered), $2=reason, $3=streak, $4=since.
+  # Best-effort: no webhook configured -> no-op; curl failure -> one log
+  # line, return 0. Must never alter counters or watcher logic.
+  [ -n "$WEBHOOK" ] || return 0
+  local host payload
+  host="$(hostname 2>/dev/null || echo unknown)"
+  payload="$(printf '{"event":"%s","host":"%s","container":"%s","reason":"%s","streak":%s,"since":"%s","ts":"%s"}' \
+    "$1" "$host" "$CONTAINER" "$2" "$3" "$4" "$NOW")"
+  if curl -sf -m "$WEBHOOK_TIMEOUT" -X POST -H 'Content-Type: application/json' \
+        -d "$payload" "$WEBHOOK" >/dev/null; then
+    echo "$NOW webhook $1 notification sent ($CONTAINER)"
+  else
+    echo "$NOW WARNING: webhook $1 notification failed (non-fatal; streak unaffected)"
+  fi
+  return 0
+}
 
 # State file: line 1 = consecutive unhealthy count, line 2 = streak start.
 COUNT=0
@@ -74,12 +114,17 @@ if [ "$STATUS" = "unhealthy" ] || [ -z "$STATUS" ]; then
       echo "at=$NOW"
     } > "$ESCALATE"
     echo "$NOW ESCALATED: $COUNT consecutive $REASON (>= $THRESHOLD) — $CONTAINER has been down for >= $THRESHOLD minutes; see $ESCALATE"
+    notify_webhook "escalated" "$REASON" "$COUNT" "$STREAK_START"
   fi
 else
   # healthy — reset the streak; clear the marker.
   if [ "$COUNT" -gt 0 ]; then
+    # Read the streak start BEFORE the state file is reset (best-effort
+    # payload field; empty falls back to now).
+    RS="$(sed -n 2p "$STATE" 2>/dev/null || echo "$NOW")"
     echo "$NOW $CONTAINER recovered (after streak $COUNT)"
     echo "0" > "$STATE"
     rm -f "$ESCALATE"
+    notify_webhook "recovered" "healthy" "$COUNT" "${RS:-$NOW}"
   fi
 fi
