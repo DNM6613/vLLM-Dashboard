@@ -212,7 +212,8 @@ describe('ChatTab thinking icon toggle (brain icon beside clear)', () => {
     renderChat();
     // thinkingSupported arrives async (mocked getLaunchConfig carries --reasoning-parser)
     const brain = await screen.findByTitle('Show thinking');
-    expect(screen.getByTitle('Clear chat')).toBeTruthy(); // side by side with clear
+    // T-16: the two header controls must carry DISTINCT titles
+    expect(screen.getAllByTitle('Clear chat')).toHaveLength(1); // side by side with clear
     expect(brain.getAttribute('aria-pressed')).toBe('true'); // default on
     expect(screen.getByText('deep reasoning text')).toBeTruthy();
     fireEvent.click(brain);
@@ -231,10 +232,23 @@ describe('ChatTab clear button (audit 2026-10-22 FE-10)', () => {
     cleanup();
   });
 
-  it('always offers a clear button that calls clear() (visible even on an empty transcript)', () => {
+  // Audit 2026-11-26 T-16: pin "exactly ONE control carries the Clear chat
+  // title" (getAllByTitle + length) so a future title collision — the audit
+  // suspected the thinking icon sharing the title — fails loudly here
+  // instead of silently matching two elements and skipping the click
+  // assertion. The thinking toggle is awaited first: with the brain button
+  // mounted, 'Clear chat' must still be unique.
+  const uniqueClearBtn = async () => {
+    await screen.findByTitle('Show thinking'); // thinkingSupported arrives async
+    const btns = screen.getAllByTitle('Clear chat');
+    expect(btns).toHaveLength(1);
+    return btns[0]!;
+  };
+
+  it('always offers a clear button that calls clear() (visible even on an empty transcript)', async () => {
     mockChat.entries = [entryWithContent('hello')];
     const { unmount } = renderChat();
-    const btn = screen.getByTitle('Clear chat');
+    const btn = await uniqueClearBtn();
     fireEvent.click(btn);
     expect(mockChat.clear).toHaveBeenCalledTimes(1);
 
@@ -243,7 +257,17 @@ describe('ChatTab clear button (audit 2026-10-22 FE-10)', () => {
     unmount();
     mockChat.entries = [];
     renderChat();
-    expect(screen.getByTitle('Clear chat')).toBeTruthy();
+    await uniqueClearBtn();
+  });
+
+  it('clear() is called exactly once per click — no duplicate control fires it twice', async () => {
+    mockChat.entries = [entryWithContent('hello')];
+    renderChat();
+    const btn = await uniqueClearBtn();
+    fireEvent.click(btn);
+    expect(mockChat.clear).toHaveBeenCalledTimes(1);
+    fireEvent.click(btn);
+    expect(mockChat.clear).toHaveBeenCalledTimes(2);
   });
 });
 
