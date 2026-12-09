@@ -1,9 +1,9 @@
 import { memo } from 'react';
-import { Folder, FolderDown, RefreshCw, Loader2, Play, Square, Settings, Trash2, Gauge, HardDrive, AlertCircle, AlertTriangle, Copy, Globe, Key, Lock, LockOpen, Clock } from 'lucide-react';
+import { Folder, FolderDown, RefreshCw, Loader2, Play, Square, Settings, Trash2, Gauge, HardDrive, AlertCircle, AlertTriangle, Copy, Globe, Key, Lock, LockOpen, Clock, X } from 'lucide-react';
 import { formatSize, fmtDateTime, fmtNum } from '../../utils/format';
 import { copyText } from '../../utils/clipboard';
 import { ModelStatus } from '../../types';
-import type { ModelInfo, BenchmarkResult, DownloadProgressInfo } from '../../types';
+import type { BannerError, BannerErrorKind, ModelInfo, BenchmarkResult, DownloadProgressInfo } from '../../types';
 import { useI18n } from '../../i18n/context';
 import { IconButton } from '../ui/IconButton';
 import { ProgressBar } from '../ui/ProgressBar';
@@ -13,7 +13,8 @@ interface ModelListProps {
   loading: boolean;
   refreshing: boolean;
   scanMessage: { type: 'success' | 'error'; text: string } | null;
-  error: string | null;
+  error: BannerError | null;
+  onClearError: () => void;
   starting: boolean;
   deletingId: string | null;
   stoppingId: string | null;
@@ -63,8 +64,18 @@ function ModelApiInfo({ endpoint, apiKey }: { endpoint: string | null; apiKey: s
   );
 }
 
+// Audit follow-up 2026-12-09: the banner label follows the error's kind —
+// each failure channel gets its own message instead of everything reading
+// "Sync failed: …".
+const BANNER_ERROR_LABEL: Record<BannerErrorKind, string> = {
+  sync: 'Sync failed: {error}',
+  download: 'Download failed: {error}',
+  'launch-config': 'Launch config failed: {error}',
+  start: 'Start not executed: {error}',
+};
+
 export const ModelList = memo(function ModelList({
-  models, loading, refreshing, scanMessage, error, starting, deletingId, stoppingId, lockingId,
+  models, loading, refreshing, scanMessage, error, onClearError, starting, deletingId, stoppingId, lockingId,
   sshConnected, benchmarkResults, openaiEndpoint, openaiApiKey,
   onRefresh, onStart, onStop, onToggleLock, onOpenLaunchConfig, onDelete, onOpenDownload, onOpenBenchmark,
   download, onCancelDownload,
@@ -112,7 +123,10 @@ export const ModelList = memo(function ModelList({
       {error && (
         <div className="flex items-center gap-2 px-4 py-2 bg-danger/10 border-b border-danger/30 text-danger text-xs">
           <AlertCircle className="w-3.5 h-3.5 shrink-0" />
-          <span>{t('Sync failed: {error}', { error })}</span>
+          <span>{t(BANNER_ERROR_LABEL[error.kind], { error: error.text })}</span>
+          <IconButton size="xs" ariaLabel={t('Close')} onClick={onClearError} className="ml-auto shrink-0">
+            <X className="w-3 h-3" />
+          </IconButton>
         </div>
       )}
       <div className="divide-y divide-border">

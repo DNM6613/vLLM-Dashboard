@@ -31,9 +31,14 @@ const models: ModelInfo[] = [
   { id: 'm1', name: 'Model One', path: '/models/m1', status: ModelStatus.RUNNING, size_bytes: 0, locked: false },
 ];
 
+// Audit follow-up 2026-12-09: every factory call must yield a unique id —
+// a constant id:1 makes React log duplicate-key warnings whenever a test
+// renders two entries at once.
+let nextEntryId = 1;
+
 function entry(reasoning: string, streaming: boolean): ChatEntry {
   return {
-    id: 1,
+    id: nextEntryId++,
     role: 'assistant',
     content: '',
     reasoning,
@@ -66,12 +71,20 @@ describe('ChatTab thinking block auto-scroll', () => {
     cleanup();
   });
 
+  // A streaming update grows the SAME entry (stable id, new reasoning) —
+  // audit follow-up 2026-12-09: the factories now hand out unique ids, so
+  // re-calling entry() would remount the block (new key) and silently
+  // assert against a detached element. grow() keeps the id, mirroring the
+  // real useChat stream, so the mocked dimensions stay on the live node.
+  const grow = (e: ChatEntry, reasoning: string): ChatEntry => ({ ...e, reasoning });
+
   it('pins the streaming thinking block to its newest line as reasoning grows', () => {
-    mockChat.entries = [entry('hello', true)];
+    const first = entry('hello', true);
+    mockChat.entries = [first];
     const { rerender } = renderChat();
     const pre = screen.getByText('hello') as HTMLPreElement;
     mockDimensions(pre, 120, 100);
-    mockChat.entries = [entry('hello world', true)];
+    mockChat.entries = [grow(first, 'hello world')];
     rerender(
       <I18nProvider>
         <ChatTab models={models} />
@@ -81,12 +94,13 @@ describe('ChatTab thinking block auto-scroll', () => {
   });
 
   it('does not yank back a user who scrolled up to read earlier reasoning', () => {
-    mockChat.entries = [entry('a', true)];
+    const first = entry('a', true);
+    mockChat.entries = [first];
     const { rerender } = renderChat();
     const pre = screen.getByText('a') as HTMLPreElement;
     mockDimensions(pre, 1000, 100);
     pre.scrollTop = 0;
-    mockChat.entries = [entry('a b', true)];
+    mockChat.entries = [grow(first, 'a b')];
     rerender(
       <I18nProvider>
         <ChatTab models={models} />
@@ -96,11 +110,12 @@ describe('ChatTab thinking block auto-scroll', () => {
   });
 
   it('does not auto-scroll completed thinking blocks (ref attaches only while streaming)', () => {
-    mockChat.entries = [entry('done', false)];
+    const done = entry('done', false);
+    mockChat.entries = [done];
     const { rerender } = renderChat();
     const pre = screen.getByText('done') as HTMLPreElement;
     mockDimensions(pre, 500, 100);
-    mockChat.entries = [entry('done more', false)];
+    mockChat.entries = [grow(done, 'done more')];
     rerender(
       <I18nProvider>
         <ChatTab models={models} />
@@ -112,7 +127,7 @@ describe('ChatTab thinking block auto-scroll', () => {
 
 function entryWithContent(content: string): ChatEntry {
   return {
-    id: 1,
+    id: nextEntryId++,
     role: 'assistant',
     content,
     reasoning: '',

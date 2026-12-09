@@ -14,11 +14,12 @@ vi.mock('../api/models', () => ({
 }));
 
 // F-02: the hook reports a rejected download request through the model
-// store's error field (the ModelList banner channel), so the mock store
-// needs a setState that records what was written.
+// store's error field (the ModelList banner channel — typed { kind, text }
+// since audit follow-up 2026-12-09), so the mock store needs a setState
+// that records what was written.
 const { storeMock } = vi.hoisted(() => ({
   storeMock: {
-    state: {} as { error?: string | null },
+    state: {} as { error?: { kind: string; text: string } | null },
     setState: (partial: Record<string, unknown>) => { Object.assign(storeMock.state, partial); },
   },
 }));
@@ -123,7 +124,8 @@ describe('useModelDownload rejected download request (audit 2026-11-26 F-02)', (
     // Old behavior: the modal closed before the request went out, so a
     // rejection was invisible. Now the failure must be observable.
     expect(result.current.showDownloadModal).toBe(true);
-    expect(storeMock.state.error).toContain('invalid model path');
+    expect(storeMock.state.error?.kind).toBe('download');
+    expect(storeMock.state.error?.text).toContain('invalid model path');
     // The in-flight guard was released, so a corrected retry can fire.
     expect(result.current.downloading).toBe(false);
     unmount();

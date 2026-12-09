@@ -230,7 +230,7 @@ export function useModelDownload({ defaultSavePath, onSavePathPersisted, hfToken
       // error banner (the model store's error field — same channel
       // useModelManager uses for failed launch-config loads) instead of
       // swallowing it. The modal stays open so the user can retry.
-      useModelStore.setState({ error: errMsgLocalized(error) || tRef.current('Download failed') });
+      useModelStore.setState({ error: { kind: 'download', text: errMsgLocalized(error) || tRef.current('Download failed') } });
     }
   };
 

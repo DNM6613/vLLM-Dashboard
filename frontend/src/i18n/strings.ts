@@ -70,6 +70,11 @@ export const ZH: Record<string, string> = {
   'Refresh': '刷新',
   'Refresh (SSH disconnected)': '刷新（SSH 未连接）',
   'Sync failed: {error}': '同步失败：{error}',
+  // Audit follow-up 2026-12-09: per-kind banner labels (ModelList).
+  'Download failed: {error}': '下载失败：{error}',
+  'Launch config failed: {error}': '启动配置失败：{error}',
+  'Start not executed: {error}': '启动未执行：{error}',
+  '{name} could not be stopped': '{name} 无法停止',
   'Network error': '网络错误',
   'Request timeout': '请求超时',
   'Remote host not configured': '未配置目标服务器',
@@ -183,7 +188,6 @@ export const ZH: Record<string, string> = {
   "Start command not configured — open the model's Launch Config and set a start command first.":
     '启动命令未配置 — 请先打开该模型的启动配置并设置启动命令。',
   'Start failed: {msg}': '启动失败：{msg}',
-  'Start not executed: {name} could not be stopped': '启动未执行：{name} 无法停止',
   'unknown error': '未知错误',
   'Stop timed out: the process may still be running. GPU memory may remain in use.':
     '停止超时：进程可能仍在运行，显存可能仍被占用。',

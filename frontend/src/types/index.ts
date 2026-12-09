@@ -245,10 +245,21 @@ export interface AuthStore {
   requestAuth: () => void;
 }
 
+// Audit follow-up 2026-12-09 (banner semantics): the ModelList banner is
+// fed by several failure channels (fetch, download, launch-config load,
+// skipped start). `kind` picks the banner label so a download failure no
+// longer renders as "Sync failed".
+export type BannerErrorKind = 'sync' | 'download' | 'launch-config' | 'start';
+
+export interface BannerError {
+  kind: BannerErrorKind;
+  text: string;
+}
+
 export interface ModelStore {
   models: ModelInfo[];
   loading: boolean;
-  error: string | null;
+  error: BannerError | null;
   fetchModels: () => Promise<void>;
   syncModelStatus: () => Promise<{ synced: boolean; synced_count?: number; error?: string }>;
   stopModel: (modelId: string) => Promise<StopResult>;

@@ -53,7 +53,7 @@ export const useModelStore = create<ModelStore>((set) => ({
       }
     } catch (error: unknown) {
       if (reqId === _fetchModelsReqId) {
-        set({ error: errMsgLocalized(error) || 'Failed to fetch models', loading: false });
+        set({ error: { kind: 'sync', text: errMsgLocalized(error) || 'Failed to fetch models' }, loading: false });
       }
     }
   },

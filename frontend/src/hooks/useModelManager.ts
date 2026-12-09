@@ -156,7 +156,7 @@ export function useModelManager({ startConsoleForModel, sshConnected, connectCon
       // Audit 2026-11-04 D-22: a failed load used to be silent — the modal
       // never opened and nothing was shown. Route the error through the
       // existing ModelList banner (fed by the model store's error field).
-      useModelStore.setState({ error: errMsgLocalized(error) || t('Launch config unavailable') });
+      useModelStore.setState({ error: { kind: 'launch-config', text: errMsgLocalized(error) || t('Launch config unavailable') } });
     }
   }, [getLaunchConfig, t]);
 
@@ -302,7 +302,7 @@ export function useModelManager({ startConsoleForModel, sshConnected, connectCon
       // skipped silently (the dialog is already closed). Say so through the
       // existing ModelList banner.
       useModelStore.setState({
-        error: t('Start not executed: {name} could not be stopped', { name: req.stopName }),
+        error: { kind: 'start', text: t('{name} could not be stopped', { name: req.stopName }) },
       });
     }
   }, [startRequest, doStopModel, doStartModel, t]);

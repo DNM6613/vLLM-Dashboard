@@ -69,9 +69,10 @@ describe('useModelManager model switch (start while another runs)', () => {
     expect(modelsApi.startModel).not.toHaveBeenCalled();
     expect(result.current.startRequest).toBeNull();
     // Audit 2026-11-04 D-23: the skipped start must not be silent — it is
-    // surfaced through the existing ModelList banner (model store error).
+    // surfaced through the existing ModelList banner (model store error),
+    // typed as kind 'start' (audit follow-up 2026-12-09).
     expect(useModelStore.getState().error)
-      .toBe('Start not executed: Alpha could not be stopped');
+      .toEqual({ kind: 'start', text: 'Alpha could not be stopped' });
   });
 
   it('does not open the launch config modal when the load fails (FE-5)', async () => {
@@ -82,8 +83,9 @@ describe('useModelManager model switch (start while another runs)', () => {
     });
     expect(result.current.showLaunchConfigModal).toBe(false);
     // Audit 2026-11-04 D-22: the silent failure now surfaces through the
-    // existing ModelList banner (model store error).
-    expect(useModelStore.getState().error).toBe('boom');
+    // existing ModelList banner (model store error), typed as kind
+    // 'launch-config' (audit follow-up 2026-12-09).
+    expect(useModelStore.getState().error).toEqual({ kind: 'launch-config', text: 'boom' });
   });
 
   it('keeps the launch config modal open with the error when the save fails (audit 2026-11-04 D-21)', async () => {

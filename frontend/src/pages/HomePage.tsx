@@ -101,6 +101,7 @@ export function HomePage() {
   const models = useModelStore(s => s.models);
   const loading = useModelStore(s => s.loading);
   const modelError = useModelStore(s => s.error);
+  const clearModelError = useModelStore(s => s.clearError);
 
   const { benchmarkResults, benchmarkingIds, benchmarkErrors, handleBenchmark, showBenchmarkModal, setShowBenchmarkModal } = useBenchmark();
 
@@ -320,6 +321,7 @@ export function HomePage() {
               refreshing={refreshing}
               scanMessage={scanMessage}
               error={modelError}
+              onClearError={clearModelError}
               starting={starting}
               sshConnected={sshConnected}
               benchmarkResults={mergedBenchmarkResults}

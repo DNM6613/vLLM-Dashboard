@@ -3,13 +3,14 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { I18nProvider } from '../../i18n';
 import { ModelList } from './ModelList';
 import { ModelStatus } from '../../types';
-import type { ModelInfo } from '../../types';
+import type { BannerError, ModelInfo } from '../../types';
 
 const baseProps = {
   loading: false,
   refreshing: false,
   scanMessage: null,
   error: null,
+  onClearError: () => { },
   starting: false,
   deletingId: null,
   stoppingId: null,
@@ -61,6 +62,52 @@ describe('ModelList lock button', () => {
     expect(lockIdx).toBeGreaterThanOrEqual(0);
     expect(stopIdx).toBeGreaterThanOrEqual(0);
     expect(lockIdx).toBeLessThan(stopIdx);
+  });
+});
+
+// Audit follow-up 2026-12-09: the banner label follows the error's kind —
+// a download / launch-config / skipped-start failure must not render as
+// "Sync failed: …" — and the banner carries a close control.
+describe('ModelList typed error banner', () => {
+  afterEach(cleanup);
+
+  const renderBanner = (error: BannerError | null, onClearError = vi.fn()) => {
+    render(
+      <I18nProvider>
+        <ModelList models={[]} {...baseProps} error={error} onClearError={onClearError} />
+      </I18nProvider>,
+    );
+    return onClearError;
+  };
+
+  it('renders no banner when error is null', () => {
+    renderBanner(null);
+    expect(screen.queryByText(/failed|Sync/i)).toBeNull();
+  });
+
+  it('labels each kind with its own message', () => {
+    const cases: Array<[BannerError, string]> = [
+      [{ kind: 'sync', text: 'ssh down' }, 'Sync failed: ssh down'],
+      [{ kind: 'download', text: 'invalid model path' }, 'Download failed: invalid model path'],
+      [{ kind: 'launch-config', text: 'boom' }, 'Launch config failed: boom'],
+      [{ kind: 'start', text: 'Alpha could not be stopped' }, 'Start not executed: Alpha could not be stopped'],
+    ];
+    for (const [error, expected] of cases) {
+      cleanup();
+      renderBanner(error);
+      expect(screen.getByText(expected)).toBeTruthy();
+      // no wrong label bleeds in for the other kinds
+      if (error.kind !== 'sync') {
+        expect(screen.queryByText(/Sync failed/)).toBeNull();
+      }
+    }
+  });
+
+  it('close button dismisses the banner via onClearError', () => {
+    const onClearError = renderBanner({ kind: 'download', text: 'disk full' });
+    const btn = screen.getByRole('button', { name: 'Close' });
+    fireEvent.click(btn);
+    expect(onClearError).toHaveBeenCalledTimes(1);
   });
 });
 
