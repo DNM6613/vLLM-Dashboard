@@ -31,7 +31,10 @@ interface ServerConfigDeployDockProps {
  * is the left slot, centered like a normal modal while the deploy slot is
  * collapsed; opening "Environment Deployment" expands the right slot — the
  * config panel slides left with it, the pair stays centered, and both
- * panels stretch to the same row height.
+ * panels stretch to the same row height. After the config page closes
+ * (save / X) the deploy slot stays visible and recenters on its own
+ * (audit 2026-11-26 F-01: it used to collapse invisibly while still
+ * mounted, keeping its 5s polling alive behind an opacity-0 slot).
  */
 export function ServerConfigDeployDock({
   configOpen, deployOpen, config, onConfigChange, onSave, saving, message,
@@ -101,11 +104,18 @@ export function ServerConfigDeployDock({
             />
           </div>
         )}
+        {/* Audit 2026-11-26 F-01: visibility follows `expanded` alone —
+            gating it on `configOpen` hid the panel (and its 5s polling)
+            after a config save. Only the left margin depends on the config
+            panel being alongside; `inert` blocks focus into the hidden
+            inputs while the slot is collapsed. */}
         {mounted && (
           <div
+            data-testid="deploy-slot"
+            inert={!expanded}
             className={`transition-all duration-300 ease-out min-w-0 ${
-              expanded && configOpen
-                ? 'ml-4 max-h-[90vh] flex-[0_1_56rem] opacity-100'
+              expanded
+                ? `max-h-[90vh] flex-[0_1_56rem] opacity-100 ${configOpen ? 'ml-4' : 'ml-0'}`
                 : 'ml-0 max-h-0 flex-[0_1_0] opacity-0'
             }`}
           >
