@@ -5,8 +5,10 @@
     Fixed 2026-10-16 (API-layer whitelist); the former xfail marker removed.
 (b) middleware auth: _auth_enabled without/with API_KEY, unauthorized
     requests get a 401 envelope, authenticated/OPTIONS pass through.
-(c) /docs and /openapi.json must be inside the auth gate — xfail(strict)
-    until B1 is addressed (kept as-is per the local/LAN threat model).
+(c) /docs and /openapi.json must not exist at all — audit 2026-11-26
+    T-14: the real defense is route absence (docs_url/redoc_url/openapi_url
+    all None in backend/main.py); the old xfail(strict) tests pinned
+    "_requires_auth('/docs') is True", a contract that was never the design.
 (d) WS auth is a one-time short-lived ticket (B2, fixed 2026-10-16): the
     raw API key in the WS URL is no longer an auth path.
 """
@@ -16,7 +18,6 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 
-import pytest
 from fastapi.responses import JSONResponse
 
 from backend.config.settings import settings
@@ -260,24 +261,37 @@ class TestLaunchConfigModelIdValidation(unittest.TestCase):
         self.assertEqual(r.status_code, 400)
 
 
-class TestDocsAuthGate(unittest.TestCase):
-    """B1: docs/openapi must not leak the API attack surface map."""
+class TestDocsRoutesAbsent(unittest.TestCase):
+    """B1: docs/openapi must not leak the API attack surface map.
 
-    @pytest.mark.xfail(
-        reason="待 B1 修复后移除标记：/docs 与 /openapi.json 尚未纳入鉴权名单",
-        strict=True,
-    )
-    def test_docs_requires_auth_when_key_set(self):
-        with patch.object(settings, "API_KEY", _KEY):
-            self.assertTrue(_requires_auth("/docs"))
+    audit 2026-11-26 T-14: the actual defense is that the routes DO NOT
+    EXIST (backend/main.py builds the app with docs_url=None,
+    redoc_url=None, openapi_url=None). The previous xfail(strict) pair
+    asserted `_requires_auth("/docs") is True` — a contract that was never
+    the design (the middleware never sees those paths; they 404 at routing),
+    so the xfail stayed "correct" forever while pinning the wrong thing.
+    These tests pin the real defense: route absence, asserted both on the
+    FastAPI construction attributes and on the registered route table.
+    """
 
-    @pytest.mark.xfail(
-        reason="待 B1 修复后移除标记：/docs 与 /openapi.json 尚未纳入鉴权名单",
-        strict=True,
-    )
-    def test_openapi_json_requires_auth_when_key_set(self):
-        with patch.object(settings, "API_KEY", _KEY):
-            self.assertTrue(_requires_auth("/openapi.json"))
+    @classmethod
+    def setUpClass(cls):
+        from backend.main import app
+        cls.app = app
+
+    def _route_paths(self):
+        return {getattr(r, "path", None) for r in self.app.routes}
+
+    def test_docs_and_reoc_routes_not_registered(self):
+        self.assertIsNone(self.app.docs_url)
+        self.assertIsNone(self.app.redoc_url)
+        paths = self._route_paths()
+        self.assertNotIn("/docs", paths)
+        self.assertNotIn("/redoc", paths)
+
+    def test_openapi_json_route_not_registered(self):
+        self.assertIsNone(self.app.openapi_url)
+        self.assertNotIn("/openapi.json", self._route_paths())
 
 
 if __name__ == "__main__":

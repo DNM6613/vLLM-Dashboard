@@ -399,18 +399,26 @@ class TestTaskManager(unittest.TestCase):
         self.assertIn("disk", task.suggestion.lower())
 
     def test_cancel_between_steps(self):
+        # audit 2026-11-26 T-15: this used to sleep(0.15) inside the runner
+        # to "open" the cancel window — a fixed sleep that flakes on slow CI
+        # whenever the main thread takes >150ms to reach cancel(). Two Events
+        # make the ordering deterministic: the runner waits for the main
+        # thread to finish cancel() before it checks, on any machine.
         mgr = ds.DeploymentTaskManager()
         task = mgr.create("driver", "unit-test", ["s1", "s2"])
         started = threading.Event()
+        cancel_done = threading.Event()
 
         def runner(ctx):
             started.set()
-            time.sleep(0.15)
+            # generous bound: a timeout here is a real failure, not a flake
+            self.assertTrue(cancel_done.wait(10), "main thread never cancelled")
             ctx.check_cancelled()
 
         mgr.submit(task, runner)
-        started.wait(2)
+        self.assertTrue(started.wait(2))
         self.assertTrue(mgr.cancel(task.id))
+        cancel_done.set()
         self._wait_terminal(mgr, task)
         self.assertEqual(task.status, "cancelled")
         # never-reached steps are skipped

@@ -5,6 +5,7 @@ consumption on the WS upgrade. Also locks the B2 regression: a raw
 ``api_key=`` query param on the WS URL is no longer an auth path.
 """
 
+import threading
 import time
 import unittest
 from unittest.mock import patch
@@ -59,6 +60,41 @@ class TestWsTicketEndpoint(unittest.TestCase):
             self.assertEqual(r.status_code, 200)
             self.assertIn("ticket", r.json())
 
+    def test_ticket_store_full_returns_503(self):
+        # audit 2026-11-26 T-04: saturation of the capped ticket store must
+        # surface as 503 (TicketStoreFull -> HTTPException in api/ws_auth.py),
+        # never an unhandled 500 or silent drop.
+        store = ws_ticket.ticket_store
+        for _ in range(ws_ticket._MAX_TICKETS):
+            store.issue()
+        with patch.object(settings, "API_KEY", _KEY):
+            client = TestClient(app)
+            r = client.get("/api/v1/auth/ws-ticket", headers={"X-API-Key": _KEY})
+        self.assertEqual(r.status_code, 503)
+        self.assertEqual(r.json()["error"]["code"], "service_unavailable")
+
+    def test_concurrent_consume_exactly_one_success(self):
+        # audit 2026-11-26 T-04: two threads consuming the SAME ticket
+        # concurrently must yield exactly one True — the threading.Lock in
+        # TicketStore.consume must make the check-and-pop effectively once.
+        store = ws_ticket.ticket_store
+        ticket = store.issue()
+        barrier = threading.Barrier(2)
+        results: list[bool] = []
+
+        def worker():
+            barrier.wait()
+            results.append(store.consume(ticket))
+
+        threads = [threading.Thread(target=worker) for _ in range(2)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(5)
+        self.assertEqual(sorted(results), [False, True])
+        # and a third consume (after both) must also fail: single-use holds
+        self.assertFalse(store.consume(ticket))
+
 
 class TestWsHandshakeTicket(unittest.TestCase):
     def setUp(self):
@@ -94,13 +130,17 @@ class TestWsHandshakeTicket(unittest.TestCase):
                 pass
 
     def test_expired_ticket_rejected(self):
-        with patch.object(settings, "API_KEY", _KEY):
-            client = TestClient(app)
-            with patch.object(ws_ticket, "TICKET_TTL", 0.05):
-                t = _issue_ticket(client)
-            time.sleep(0.1)
-            with self.assertRaises(WebSocketDisconnect), client.websocket_connect(f"/ws/hardware?ticket={t}"):
-                pass
+        # audit 2026-11-26 T-13: parameterized over BOTH ticket-consuming WS
+        # routes — /ws/hardware and /ws/console share the same ticket store,
+        # but only /ws/hardware had an app-level handshake case before.
+        for path in ("/ws/hardware", "/ws/console"):
+            with self.subTest(path=path), patch.object(settings, "API_KEY", _KEY):
+                client = TestClient(app)
+                with patch.object(ws_ticket, "TICKET_TTL", 0.05):
+                    t = _issue_ticket(client)
+                time.sleep(0.1)
+                with self.assertRaises(WebSocketDisconnect), client.websocket_connect(f"{path}?ticket={t}"):
+                    pass
 
     def test_no_key_configured_no_ticket_needed(self):
         with patch.object(settings, "API_KEY", ""):
